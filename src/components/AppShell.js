@@ -4,9 +4,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/theme';
 
 // Top bar shown on every screen after login.
-const AppShell = ({ title, onMenu, onHome, showHome = false, onToggleMode, children }) => {
+const AppShell = ({ title, onMenu, onHome, showHome = false, children }) => {
   const insets = useSafeAreaInsets();
-  const { c, shadow, mode } = useTheme();
+  const { c, shadow } = useTheme();
   const styles = useMemo(() => makeStyles(c, shadow), [c, shadow]);
 
   return (
@@ -31,29 +31,19 @@ const AppShell = ({ title, onMenu, onHome, showHome = false, onToggleMode, child
           <View style={styles.underline} />
         </View>
 
-        <View style={styles.rightGroup}>
-          {showHome ? (
-            <Pressable
-              onPress={onHome}
-              style={[styles.iconButton, styles.rightButton]}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Go to dashboard"
-            >
-              <Text style={styles.homeGlyph}>⌂</Text>
-            </Pressable>
-          ) : null}
-
+        {showHome ? (
           <Pressable
-            onPress={onToggleMode}
-            style={[styles.iconButton, styles.rightButton]}
+            onPress={onHome}
+            style={styles.iconButton}
             hitSlop={12}
             accessibilityRole="button"
-            accessibilityLabel="Switch theme"
+            accessibilityLabel="Go to dashboard"
           >
-            <Text style={styles.themeGlyph}>{mode === 'light' ? '☾' : '☀'}</Text>
+            <Text style={styles.homeGlyph}>⌂</Text>
           </Pressable>
-        </View>
+        ) : (
+          <View style={styles.spacer} />
+        )}
       </View>
 
       <View style={styles.body}>{children}</View>
@@ -123,27 +113,14 @@ const makeStyles = (c, shadow) =>
       marginTop: 4,
     },
 
-    rightGroup: {
-      width: 92,
-      flexDirection: 'row',
-      justifyContent: 'flex-end',
-      alignItems: 'center',
-    },
-
-    rightButton: {
-      marginLeft: 8,
-    },
-
     homeGlyph: {
       fontSize: 20,
       color: c.primary,
       fontWeight: '700',
     },
 
-    themeGlyph: {
-      fontSize: 17,
-      color: c.pink,
-      fontWeight: '700',
+    spacer: {
+      width: 42,
     },
 
     body: {
