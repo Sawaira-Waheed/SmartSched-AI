@@ -11,6 +11,7 @@ import OtpScreen from './screens/OtpScreen';
 import ResetPasswordScreen from './screens/ResetPasswordScreen';
 import DashboardScreen from './screens/DashboardScreen';
 import TimetableScreen from './screens/TimetableScreen';
+import DepartmentsScreen from './screens/DepartmentsScreen';
 import FacultyScreen from './screens/FacultyScreen';
 import CoursesScreen from './screens/CoursesScreen';
 import SectionsScreen from './screens/SectionsScreen';
@@ -51,6 +52,7 @@ const AUTH_SCREENS = {
 const APP_SCREENS = {
   dashboard: DashboardScreen,
   timetable: TimetableScreen,
+  departments: DepartmentsScreen,
   faculty: FacultyScreen,
   availability: AvailabilityScreen,
   calendar: CalendarScreen,

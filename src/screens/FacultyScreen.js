@@ -1,21 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, TextInput, Pressable, ScrollView, StyleSheet, Alert, ActivityIndicator } from 'react-native';
-import { DEPARTMENTS, TIMETABLE, COURSES, SECTIONS } from '../data/sampleData';
 import { useTheme } from '../theme/theme';
 import { getAccess, inScope } from '../utils/permissions';
-import { fetchFaculty, saveFaculty, deleteFaculty } from '../lib/data';
+import { fetchFaculty, fetchDepartments, fetchTimetable, fetchCourses, fetchSections, saveFaculty } from '../lib/data';
 
-const EMPTY_FORM = { name: '', email: '', departmentId: '', maxHoursPerWeek: '' };
-
-const COURSES_BY_ID = Object.fromEntries(COURSES.map((co) => [co.id, co.name]));
-const SECTIONS_BY_ID = Object.fromEntries(SECTIONS.map((sec) => [sec.id, sec.name]));
-
-// Until the timetable is read from the database, class hours come from sample data.
-const classesOf = (facultyId) => TIMETABLE.filter((t) => t.facultyId === facultyId);
-const weeklyHours = (facultyId) => classesOf(facultyId).reduce((sum, t) => sum + t.durationMins, 0) / 60;
-
-const deptName = (id) => DEPARTMENTS.find((d) => d.id === id)?.name || 'Unassigned';
-const initialOf = (name) => name.replace(/^(Dr\.|Ms\.|Mr\.|Prof\.)\s*/, '').charAt(0).toUpperCase();
+const DAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 
 const loadTone = (hours, max, c) => {
   if (hours > max) return { color: c.red, soft: c.redSoft, label: 'Overloaded' };
@@ -23,28 +12,43 @@ const loadTone = (hours, max, c) => {
   return { color: c.mint, soft: c.mintSoft, label: 'Comfortable' };
 };
 
-const DAY_ORDER = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+const initialOf = (name) => (name || '?').replace(/^(Dr\.|Ms\.|Mr\.|Prof\.)\s*/, '').charAt(0).toUpperCase();
 
 const FacultyScreen = ({ route }) => {
   const { c, shadow } = useTheme();
   const s = useMemo(() => makeStyles(c, shadow), [c, shadow]);
   const access = getAccess(route?.params);
 
-  const [list, setList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [faculty, setFaculty] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [timetable, setTimetable] = useState([]);
+  const [courses, setCourses] = useState([]);
+  const [sections, setSections] = useState([]);
+
   const [query, setQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('all');
   const [selectedId, setSelectedId] = useState(null);
-  const [editing, setEditing] = useState(null);
-  const [errors, setErrors] = useState({});
+  const [editHours, setEditHours] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const reload = async () => {
+  const load = async () => {
     setLoading(true);
     setLoadError('');
     try {
-      setList(await fetchFaculty());
+      const [fa, de, tt, co, se] = await Promise.all([
+        fetchFaculty(),
+        fetchDepartments(),
+        fetchTimetable(),
+        fetchCourses(),
+        fetchSections(),
+      ]);
+      setFaculty(fa);
+      setDepartments(de);
+      setTimetable(tt);
+      setCourses(co);
+      setSections(se);
     } catch (e) {
       setLoadError(e.message);
     } finally {
@@ -53,83 +57,48 @@ const FacultyScreen = ({ route }) => {
   };
 
   useEffect(() => {
-    reload();
+    load();
   }, []);
 
-  // Extra check on the client. The database already limits the rows it returns.
-  const scoped = list.filter((f) => inScope(access, f));
+  const deptName = (id) => departments.find((d) => d.id === id)?.name || 'Unassigned';
+  const classesOf = (facultyId) => timetable.filter((t) => t.facultyId === facultyId);
+  const hoursOf = (facultyId) => classesOf(facultyId).reduce((sum, t) => sum + t.durationMins, 0) / 60;
+  const courseName = (id) => courses.find((co) => co.id === id)?.name || 'Course';
+  const sectionName = (id) => sections.find((sec) => sec.id === id)?.name || '';
 
+  const scoped = faculty.filter((f) => inScope(access, f));
   const q = query.trim().toLowerCase();
   const filtered = scoped.filter((f) => {
-    const matchesDept = !access.canChooseDept || deptFilter === 'all' || f.departmentId === deptFilter;
-    const matchesQuery = !q || f.name.toLowerCase().includes(q) || f.email.toLowerCase().includes(q);
-    return matchesDept && matchesQuery;
+    const deptOk = !access.canChooseDept || deptFilter === 'all' || f.departmentId === deptFilter;
+    const queryOk = !q || f.name.toLowerCase().includes(q) || f.email.toLowerCase().includes(q);
+    return deptOk && queryOk;
   });
 
   const selected = scoped.find((f) => f.id === selectedId);
-  const overloaded = scoped.filter((f) => weeklyHours(f.id) > f.maxHoursPerWeek).length;
+  const overloaded = scoped.filter((f) => hoursOf(f.id) > f.maxHoursPerWeek).length;
   const totalClasses = scoped.reduce((sum, f) => sum + classesOf(f.id).length, 0);
 
-  const openAdd = () => {
-    if (!access.canEdit) return;
-    setErrors({});
-    setEditing({
-      id: null,
-      values: { ...EMPTY_FORM, departmentId: access.canChooseDept ? '' : access.departmentId },
-    });
+  const startEditHours = (teacher) => {
+    setEditHours(String(teacher.maxHoursPerWeek));
   };
 
-  const openEdit = (faculty) => {
-    if (!access.canEdit || !inScope(access, faculty)) return;
-    setErrors({});
-    setEditing({
-      id: faculty.id,
-      values: {
-        name: faculty.name,
-        email: faculty.email,
-        departmentId: faculty.departmentId,
-        maxHoursPerWeek: String(faculty.maxHoursPerWeek),
-      },
-    });
-  };
-
-  const cancelForm = () => {
-    setErrors({});
-    setEditing(null);
-  };
-
-  const validate = (v) => {
-    const e = {};
-    if (!v.name.trim()) e.name = 'Name is required';
-    if (!v.email.includes('@')) e.email = 'Enter a valid email';
-    if (!v.departmentId) {
-      e.departmentId = 'Choose a department';
-    } else if (!access.canChooseDept && v.departmentId !== access.departmentId) {
-      e.departmentId = 'You can only manage your own department';
+  const saveHours = async () => {
+    const hours = Number(editHours);
+    if (!hours || hours < 1 || hours > 40) {
+      Alert.alert('Check the hours', 'Enter a value between 1 and 40.');
+      return;
     }
-    const hours = Number(v.maxHoursPerWeek);
-    if (!hours || hours < 1 || hours > 40) e.maxHoursPerWeek = 'Enter hours between 1 and 40';
-    return e;
-  };
-
-  const saveForm = async () => {
-    if (!access.canEdit || saving) return;
-    const found = validate(editing.values);
-    setErrors(found);
-    if (Object.keys(found).length) return;
-
     setSaving(true);
     try {
       await saveFaculty({
-        id: editing.id,
-        name: editing.values.name.trim(),
-        email: editing.values.email.trim(),
-        departmentId: editing.values.departmentId,
-        maxHoursPerWeek: Number(editing.values.maxHoursPerWeek),
+        id: selected.id,
+        name: selected.name,
+        email: selected.email,
+        departmentId: selected.departmentId,
+        maxHoursPerWeek: hours,
       });
-      setEditing(null);
-      setErrors({});
-      await reload();
+      setEditHours(null);
+      await load();
     } catch (e) {
       Alert.alert('Could not save', e.message);
     } finally {
@@ -137,37 +106,7 @@ const FacultyScreen = ({ route }) => {
     }
   };
 
-  const confirmDelete = (faculty) => {
-    if (!access.canEdit || !inScope(access, faculty)) return;
-
-    const assigned = classesOf(faculty.id).length;
-    if (assigned > 0) {
-      Alert.alert(
-        'Cannot delete yet',
-        `${faculty.name} teaches ${assigned} class${assigned > 1 ? 'es' : ''}. Reassign ${assigned > 1 ? 'them' : 'it'} in Timetable first.`,
-      );
-      return;
-    }
-
-    Alert.alert('Delete faculty', `Remove ${faculty.name} from the system?`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteFaculty(faculty.id);
-            setSelectedId(null);
-            await reload();
-          } catch (e) {
-            Alert.alert('Could not delete', e.message);
-          }
-        },
-      },
-    ]);
-  };
-
-  if (loading && list.length === 0) {
+  if (loading && faculty.length === 0) {
     return (
       <View style={s.center}>
         <ActivityIndicator color={c.primary} />
@@ -176,86 +115,9 @@ const FacultyScreen = ({ route }) => {
     );
   }
 
-  if (editing) {
-    const isNew = !editing.id;
-    const set = (key) => (value) =>
-      setEditing((prev) => ({ ...prev, values: { ...prev.values, [key]: value } }));
-
-    return (
-      <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        <Pressable onPress={cancelForm} style={s.backRow}>
-          <Text style={s.backText}>← Cancel</Text>
-        </Pressable>
-
-        <Text style={s.title}>{isNew ? 'Add faculty' : 'Edit faculty'}</Text>
-        <Text style={s.subtitle}>Fill in the teacher's details</Text>
-
-        <Field s={s} label="Full name" error={errors.name}>
-          <TextInput
-            style={s.input}
-            placeholder="e.g. Dr. Ayesha Khan"
-            placeholderTextColor={c.muted}
-            value={editing.values.name}
-            onChangeText={set('name')}
-          />
-        </Field>
-
-        <Field s={s} label="University email" error={errors.email}>
-          <TextInput
-            style={s.input}
-            placeholder="name@uni.edu"
-            placeholderTextColor={c.muted}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            value={editing.values.email}
-            onChangeText={set('email')}
-          />
-        </Field>
-
-        <Field s={s} label="Department" error={errors.departmentId}>
-          {access.canChooseDept ? (
-            <View style={s.chipWrap}>
-              {DEPARTMENTS.map((d) => {
-                const active = editing.values.departmentId === d.id;
-                return (
-                  <Pressable key={d.id} onPress={() => set('departmentId')(d.id)} style={[s.chip, active && s.chipActive]}>
-                    <Text style={[s.chipText, active && s.chipTextActive]}>{d.name}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : (
-            <View style={s.lockedBox}>
-              <Text style={s.lockedText}>{deptName(access.departmentId)}</Text>
-              <Text style={s.lockedHint}>Your department. Teachers are added here only.</Text>
-            </View>
-          )}
-        </Field>
-
-        <Field s={s} label="Max hours per week" error={errors.maxHoursPerWeek}>
-          <TextInput
-            style={s.input}
-            placeholder="e.g. 20"
-            placeholderTextColor={c.muted}
-            keyboardType="number-pad"
-            value={editing.values.maxHoursPerWeek}
-            onChangeText={set('maxHoursPerWeek')}
-          />
-        </Field>
-
-        <Pressable style={[s.primaryBtn, saving && { opacity: 0.6 }]} onPress={saveForm} disabled={saving}>
-          <Text style={s.primaryBtnText}>{saving ? 'Saving…' : isNew ? 'Add faculty' : 'Save changes'}</Text>
-        </Pressable>
-
-        <Pressable style={s.secondaryBtn} onPress={cancelForm}>
-          <Text style={s.secondaryBtnText}>Cancel</Text>
-        </Pressable>
-      </ScrollView>
-    );
-  }
-
+  // ----- details -----
   if (selected) {
-    const hours = weeklyHours(selected.id);
+    const hours = hoursOf(selected.id);
     const max = selected.maxHoursPerWeek;
     const percent = Math.min((hours / max) * 100, 100);
     const tone = loadTone(hours, max, c);
@@ -265,7 +127,7 @@ const FacultyScreen = ({ route }) => {
 
     return (
       <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        <Pressable onPress={() => setSelectedId(null)} style={s.backRow}>
+        <Pressable onPress={() => { setSelectedId(null); setEditHours(null); }} style={s.backRow}>
           <Text style={s.backText}>← All faculty</Text>
         </Pressable>
 
@@ -273,15 +135,9 @@ const FacultyScreen = ({ route }) => {
           <View style={s.avatarLg}>
             <Text style={s.avatarLgText}>{initialOf(selected.name)}</Text>
           </View>
-          <Text style={s.profileName} numberOfLines={1}>
-            {selected.name}
-          </Text>
-          <Text style={s.profileMeta} numberOfLines={1}>
-            {deptName(selected.departmentId)}
-          </Text>
-          <Text style={s.profileMeta} numberOfLines={1}>
-            {selected.email}
-          </Text>
+          <Text style={s.profileName} numberOfLines={1}>{selected.name}</Text>
+          <Text style={s.profileMeta} numberOfLines={1}>{deptName(selected.departmentId)}</Text>
+          <Text style={s.profileMeta} numberOfLines={1}>{selected.email}</Text>
         </View>
 
         <View style={s.card}>
@@ -296,16 +152,47 @@ const FacultyScreen = ({ route }) => {
             <Text style={[s.loadBig, { color: tone.color }]}>{hours}</Text>
             <Text style={s.loadOf}>of {max} hrs</Text>
           </View>
-
           <View style={s.track}>
             <View style={[s.fill, { width: `${percent}%`, backgroundColor: tone.color }]} />
           </View>
+
+          {access.canEdit ? (
+            editHours === null ? (
+              <Pressable style={s.editBtn} onPress={() => startEditHours(selected)}>
+                <Text style={s.editBtnText}>Change weekly hour limit</Text>
+              </Pressable>
+            ) : (
+              <View style={{ marginTop: 14 }}>
+                <Text style={s.label}>Max hours per week</Text>
+                <TextInput
+                  style={s.input}
+                  keyboardType="number-pad"
+                  value={editHours}
+                  onChangeText={setEditHours}
+                />
+                <View style={s.actionRow}>
+                  <Pressable style={[s.actionBtn, { backgroundColor: c.surfaceAlt }]} onPress={() => setEditHours(null)}>
+                    <Text style={[s.actionText, { color: c.muted }]}>Cancel</Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={saving}
+                    style={[s.actionBtn, { backgroundColor: c.primary }, saving && s.busy]}
+                    onPress={saveHours}
+                  >
+                    <Text style={[s.actionText, { color: c.white }]}>{saving ? 'Saving…' : 'Save'}</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )
+          ) : (
+            <Text style={s.viewOnly}>View only. Only the HOD or Registrar can change this.</Text>
+          )}
         </View>
 
         <Text style={s.sectionLabel}>ASSIGNED CLASSES</Text>
         {classes.length === 0 ? (
           <View style={s.emptyCard}>
-            <Text style={s.emptyText}>No classes assigned yet.</Text>
+            <Text style={s.emptyText}>No classes assigned yet. Assign them from Timetable.</Text>
           </View>
         ) : (
           classes.map((t) => (
@@ -314,49 +201,26 @@ const FacultyScreen = ({ route }) => {
                 <Text style={s.dayBadgeText}>{t.day.toUpperCase()}</Text>
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={s.classTitle} numberOfLines={1}>
-                  {COURSES_BY_ID[t.courseId] || 'Course'}
-                </Text>
+                <Text style={s.classTitle} numberOfLines={1}>{courseName(t.courseId)}</Text>
                 <Text style={s.classMeta} numberOfLines={1}>
-                  {t.start} · {t.durationMins} min · {SECTIONS_BY_ID[t.sectionId]} · Room {t.roomId}
+                  {t.start} · {t.durationMins} min · {sectionName(t.sectionId)} · Room {t.roomId}
                 </Text>
               </View>
             </View>
           ))
         )}
-
-        {access.canEdit ? (
-          <View style={s.actionRow}>
-            <Pressable style={[s.actionBtn, { backgroundColor: c.primary }]} onPress={() => openEdit(selected)}>
-              <Text style={[s.actionText, { color: c.white }]}>Edit</Text>
-            </Pressable>
-            <Pressable style={[s.actionBtn, { backgroundColor: c.redSoft }]} onPress={() => confirmDelete(selected)}>
-              <Text style={[s.actionText, { color: c.red }]}>Delete</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <Text style={s.viewOnly}>View only. Your role can't change teacher records.</Text>
-        )}
       </ScrollView>
     );
   }
 
+  // ----- list -----
   return (
     <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-      <View style={s.headerRow}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.title}>Faculty</Text>
-          <Text style={s.subtitle}>Teachers, workload and assignments</Text>
-        </View>
-        {access.canEdit ? (
-          <Pressable style={s.addBtn} onPress={openAdd}>
-            <Text style={s.addBtnText}>+ Add</Text>
-          </Pressable>
-        ) : null}
-      </View>
+      <Text style={s.title}>Faculty</Text>
+      <Text style={s.subtitle}>Teachers, workload and assignments</Text>
 
       {loadError ? (
-        <Pressable style={s.errorBox} onPress={reload}>
+        <Pressable style={s.errorBox} onPress={load}>
           <Text style={s.errorTitle}>Could not load faculty</Text>
           <Text style={s.errorText}>{loadError}</Text>
           <Text style={s.retry}>Tap to try again</Text>
@@ -367,9 +231,7 @@ const FacultyScreen = ({ route }) => {
         <View style={s.scopeBanner}>
           <Text style={s.scopeTitle}>{deptName(access.departmentId)}</Text>
           <Text style={s.scopeText}>
-            {access.canEdit
-              ? 'You can add, edit and remove teachers in your department.'
-              : 'View only. Showing teachers in your department.'}
+            {access.canEdit ? 'Teachers in your department. Add them from Accounts.' : 'View only. Showing your department.'}
           </Text>
         </View>
       ) : null}
@@ -393,7 +255,7 @@ const FacultyScreen = ({ route }) => {
 
       {access.canChooseDept ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow} keyboardShouldPersistTaps="handled">
-          {[{ id: 'all', name: 'All departments' }, ...DEPARTMENTS].map((d) => {
+          {[{ id: 'all', name: 'All departments' }, ...departments].map((d) => {
             const active = deptFilter === d.id;
             return (
               <Pressable key={d.id} onPress={() => setDeptFilter(d.id)} style={[s.chip, active && s.chipActive]}>
@@ -406,11 +268,13 @@ const FacultyScreen = ({ route }) => {
 
       {filtered.length === 0 ? (
         <View style={s.emptyCard}>
-          <Text style={s.emptyText}>No faculty match your search.</Text>
+          <Text style={s.emptyText}>
+            {scoped.length === 0 ? 'No teachers yet. Add HOD or Faculty accounts from Accounts.' : 'No faculty match your search.'}
+          </Text>
         </View>
       ) : (
         filtered.map((f) => {
-          const hours = weeklyHours(f.id);
+          const hours = hoursOf(f.id);
           const percent = Math.min((hours / f.maxHoursPerWeek) * 100, 100);
           const tone = loadTone(hours, f.maxHoursPerWeek, c);
           return (
@@ -424,22 +288,16 @@ const FacultyScreen = ({ route }) => {
               </View>
               <View style={{ flex: 1 }}>
                 <View style={s.rowBetween}>
-                  <Text style={s.cardName} numberOfLines={1}>
-                    {f.name}
-                  </Text>
+                  <Text style={s.cardName} numberOfLines={1}>{f.name}</Text>
                   <View style={[s.toneChip, { backgroundColor: tone.soft }]}>
                     <Text style={[s.toneText, { color: tone.color }]}>{tone.label}</Text>
                   </View>
                 </View>
-                <Text style={s.cardMeta} numberOfLines={1}>
-                  {deptName(f.departmentId)}
-                </Text>
+                <Text style={s.cardMeta} numberOfLines={1}>{deptName(f.departmentId)}</Text>
                 <View style={s.miniTrack}>
                   <View style={[s.miniFill, { width: `${percent}%`, backgroundColor: tone.color }]} />
                 </View>
-                <Text style={s.miniText}>
-                  {hours} of {f.maxHoursPerWeek} hrs
-                </Text>
+                <Text style={s.miniText}>{hours} of {f.maxHoursPerWeek} hrs</Text>
               </View>
             </Pressable>
           );
@@ -452,17 +310,7 @@ const FacultyScreen = ({ route }) => {
 const StatTile = ({ s, value, label, color }) => (
   <View style={s.statTile}>
     <Text style={[s.statValue, { color }]}>{value}</Text>
-    <Text style={s.statLabel} numberOfLines={1}>
-      {label}
-    </Text>
-  </View>
-);
-
-const Field = ({ s, label, error, children }) => (
-  <View style={s.field}>
-    <Text style={s.fieldLabel}>{label}</Text>
-    {children}
-    {error ? <Text style={s.fieldError}>{error}</Text> : null}
+    <Text style={s.statLabel} numberOfLines={1}>{label}</Text>
   </View>
 );
 
@@ -473,15 +321,11 @@ const makeStyles = (c, shadow) =>
     scroll: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 40 },
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 80 },
     loadingText: { fontSize: 12, color: c.muted, marginTop: 10 },
-    rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     pressed: { opacity: 0.9, transform: [{ scale: 0.98 }] },
-
+    busy: { opacity: 0.6 },
+    rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     title: { fontSize: 26, fontWeight: '800', color: c.text },
-    subtitle: { fontSize: 12, color: c.muted, marginTop: 3 },
-
-    headerRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 14 },
-    addBtn: { backgroundColor: c.primary, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 11, ...shadow },
-    addBtnText: { color: c.white, fontSize: 13, fontWeight: '800' },
+    subtitle: { fontSize: 12, color: c.muted, marginTop: 3, marginBottom: 16 },
 
     errorBox: { backgroundColor: c.redSoft, borderRadius: 18, padding: 14, marginBottom: 14 },
     errorTitle: { fontSize: 13, fontWeight: '800', color: c.red },
@@ -506,7 +350,6 @@ const makeStyles = (c, shadow) =>
     chipActive: { backgroundColor: c.primary },
     chipText: { fontSize: 12, fontWeight: '800', color: c.text },
     chipTextActive: { color: c.white },
-    chipWrap: { flexDirection: 'row', flexWrap: 'wrap' },
 
     card: { backgroundColor: c.surface, borderRadius: 22, padding: 16, marginBottom: 12, ...shadow },
     listCard: { flexDirection: 'row', alignItems: 'center' },
@@ -514,20 +357,17 @@ const makeStyles = (c, shadow) =>
     avatarText: { color: c.primary, fontSize: 18, fontWeight: '800' },
     cardName: { flex: 1, fontSize: 15, fontWeight: '800', color: c.text, marginRight: 8 },
     cardMeta: { fontSize: 11, color: c.muted, marginTop: 2 },
-
     toneChip: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4 },
     toneText: { fontSize: 10, fontWeight: '800' },
-
     miniTrack: { height: 6, borderRadius: 3, backgroundColor: c.surfaceAlt, marginTop: 10, overflow: 'hidden' },
     miniFill: { height: '100%', borderRadius: 3 },
     miniText: { fontSize: 10, color: c.muted, marginTop: 5, fontWeight: '600' },
 
     emptyCard: { backgroundColor: c.surface, borderRadius: 22, padding: 24, alignItems: 'center', ...shadow },
-    emptyText: { fontSize: 13, color: c.muted },
+    emptyText: { fontSize: 13, color: c.muted, textAlign: 'center', lineHeight: 19 },
 
     backRow: { marginBottom: 14 },
     backText: { fontSize: 13, fontWeight: '800', color: c.primary },
-
     profileWrap: { alignItems: 'center', marginBottom: 18 },
     avatarLg: { width: 84, height: 84, borderRadius: 42, backgroundColor: c.primarySoft, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
     avatarLgText: { color: c.primary, fontSize: 32, fontWeight: '800' },
@@ -540,30 +380,19 @@ const makeStyles = (c, shadow) =>
     track: { height: 10, borderRadius: 5, backgroundColor: c.surfaceAlt, marginTop: 12, overflow: 'hidden' },
     fill: { height: '100%', borderRadius: 5 },
 
-    sectionLabel: { fontSize: 11, fontWeight: '800', color: c.muted, letterSpacing: 1.2, marginTop: 14, marginBottom: 10 },
+    editBtn: { borderWidth: 1.5, borderColor: c.primary, borderRadius: 16, paddingVertical: 12, alignItems: 'center', marginTop: 16 },
+    editBtnText: { fontSize: 13, fontWeight: '800', color: c.primary },
+    label: { fontSize: 12, fontWeight: '800', color: c.primary, marginBottom: 8 },
+    input: { backgroundColor: c.surfaceAlt, borderRadius: 16, paddingHorizontal: 14, height: 50, color: c.text, fontSize: 14 },
+    actionRow: { flexDirection: 'row', marginTop: 14, marginHorizontal: -5 },
+    actionBtn: { flex: 1, borderRadius: 16, paddingVertical: 13, alignItems: 'center', marginHorizontal: 5 },
+    actionText: { fontSize: 14, fontWeight: '800' },
+    viewOnly: { fontSize: 12, color: c.muted, textAlign: 'center', marginTop: 16 },
 
+    sectionLabel: { fontSize: 11, fontWeight: '800', color: c.muted, letterSpacing: 1.2, marginTop: 14, marginBottom: 10 },
     classCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.surface, borderRadius: 18, padding: 12, marginBottom: 10, ...shadow },
     dayBadge: { width: 50, height: 50, borderRadius: 14, backgroundColor: c.primarySoft, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
     dayBadgeText: { fontSize: 11, fontWeight: '800', color: c.primary },
     classTitle: { fontSize: 14, fontWeight: '800', color: c.text },
     classMeta: { fontSize: 11, color: c.muted, marginTop: 3 },
-
-    actionRow: { flexDirection: 'row', marginTop: 14, marginHorizontal: -5 },
-    actionBtn: { flex: 1, borderRadius: 16, paddingVertical: 14, alignItems: 'center', marginHorizontal: 5 },
-    actionText: { fontSize: 14, fontWeight: '800' },
-    viewOnly: { fontSize: 12, color: c.muted, textAlign: 'center', marginTop: 16 },
-
-    field: { marginBottom: 18 },
-    fieldLabel: { fontSize: 12, fontWeight: '800', color: c.primary, marginBottom: 8 },
-    input: { backgroundColor: c.surface, borderRadius: 16, paddingHorizontal: 14, height: 50, color: c.text, fontSize: 14, borderWidth: 1, borderColor: c.border },
-    fieldError: { fontSize: 11, color: c.red, marginTop: 6, fontWeight: '600' },
-
-    lockedBox: { backgroundColor: c.primarySoft, borderRadius: 16, padding: 14 },
-    lockedText: { fontSize: 14, fontWeight: '800', color: c.primary },
-    lockedHint: { fontSize: 11, color: c.muted, marginTop: 4 },
-
-    primaryBtn: { backgroundColor: c.primary, borderRadius: 18, paddingVertical: 16, alignItems: 'center', marginTop: 6, ...shadow },
-    primaryBtnText: { color: c.white, fontSize: 15, fontWeight: '800' },
-    secondaryBtn: { backgroundColor: c.pinkSoft, borderRadius: 18, paddingVertical: 15, alignItems: 'center', marginTop: 10 },
-    secondaryBtnText: { color: c.pink, fontSize: 14, fontWeight: '800' },
   });
