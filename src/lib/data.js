@@ -45,6 +45,7 @@ const toEntry = (r) => ({
   day: r.day,
   start: r.start_time,
   durationMins: r.duration_mins,
+  status: r.status,
 });
 
 const unwrap = async (query) => {
@@ -228,3 +229,22 @@ export const markNotificationsRead = async (ids) => {
 // AUDIT
 export const fetchAuditLogs = async () =>
   unwrap(supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200));
+
+// TIMETABLE WORKFLOW
+export const submitTimetable = async (departmentId) => {
+  const { data, error } = await supabase.rpc('submit_timetable', { p_dept: departmentId });
+  if (error) throw new Error(error.message);
+  return data;
+};
+
+export const publishTimetable = async (departmentId) => {
+  const { data, error } = await supabase.rpc('publish_timetable', { p_dept: departmentId });
+  if (error) throw new Error(error.message);
+  return data;
+};
+
+export const returnTimetable = async (departmentId) => {
+  const { data, error } = await supabase.rpc('return_timetable', { p_dept: departmentId });
+  if (error) throw new Error(error.message);
+  return data;
+};

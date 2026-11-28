@@ -14,6 +14,9 @@ import {
   fetchDepartments,
   saveTimetableEntry,
   deleteTimetableEntry,
+  submitTimetable,
+  publishTimetable,
+  returnTimetable,
 } from '../lib/data';
 
 const GRID_START = 8 * 60;
@@ -23,6 +26,12 @@ const HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 const START_TIMES = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00'];
 const COLOR_CYCLE = ['primary', 'sky', 'mint', 'pink', 'amber'];
 
+const STATUS_STYLE = {
+  draft: { label: 'DRAFT', bg: 'amberSoft', fg: 'amber' },
+  submitted: { label: 'WAITING', bg: 'skySoft', fg: 'sky' },
+  published: { label: 'LIVE', bg: 'mintSoft', fg: 'mint' },
+};
+
 const toMin = (t) => {
   const [h, m] = t.split(':').map(Number);
   return h * 60 + m;
@@ -30,7 +39,6 @@ const toMin = (t) => {
 const fmt = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
 const hourLabel = (h) => `${h % 12 || 12} ${h >= 12 ? 'PM' : 'AM'}`;
 const byId = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
-
 const emptyForm = (day) => ({ courseId: '', sectionId: '', facultyId: '', roomId: '', day, start: '09:00' });
 
 const describeClash = (clash, entries, maps) => {
@@ -42,15 +50,24 @@ const describeClash = (clash, entries, maps) => {
   return `Room is already booked for ${otherCourse} at this time`;
 };
 
+const WorkStat = ({ s, value, label, color }) => (
+  <View style={s.workStat}>
+    <Text style={[s.workStatValue, { color }]}>{value}</Text>
+    <Text style={s.workStatLabel}>{label}</Text>
+  </View>
+);
+
 const TimetableScreen = ({ route }) => {
   const { c, shadow } = useTheme();
   const s = useMemo(() => makeStyles(c, shadow), [c, shadow]);
   const access = getAccess(route?.params);
   const isFaculty = access.role === ROLE.FACULTY;
+  const isRegistrar = access.role === ROLE.REGISTRAR;
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [workBusy, setWorkBusy] = useState(false);
   const [entries, setEntries] = useState([]);
   const [courses, setCourses] = useState([]);
   const [sections, setSections] = useState([]);
@@ -109,6 +126,7 @@ const TimetableScreen = ({ route }) => {
   }, []);
 
   const sectionDept = (sectionId) => maps.sections[sectionId]?.departmentId;
+  const deptNameOf = (id) => departments.find((d) => d.id === id)?.name || '';
   const colorFor = (courseId) => {
     const i = courses.findIndex((co) => co.id === courseId);
     return COLOR_CYCLE[(i < 0 ? 0 : i) % COLOR_CYCLE.length];
@@ -118,7 +136,7 @@ const TimetableScreen = ({ route }) => {
   const isMine = (e) =>
     isFaculty ? e.facultyId === myFacultyId : inScope(access, { departmentId: sectionDept(e.sectionId) });
 
-  // Clashes are checked on the rows this user can read (see the note below).
+  // Clashes are also enforced by the database on save, so this check is a preview
   const clashIds = useMemo(() => {
     const ids = new Set();
     entries.forEach((e) => {
@@ -143,6 +161,12 @@ const TimetableScreen = ({ route }) => {
     (sec) => inScope(access, sec) && (deptFilter === 'all' || sec.departmentId === deptFilter),
   );
 
+  // Workflow: the department this user is working on
+  const workDept = isRegistrar ? (deptFilter === 'all' ? null : deptFilter) : access.departmentId;
+  const drafts = entries.filter((e) => e.status === 'draft' && workDept && sectionDept(e.sectionId) === workDept);
+  const waiting = entries.filter((e) => e.status === 'submitted' && workDept && sectionDept(e.sectionId) === workDept);
+  const live = entries.filter((e) => e.status === 'published' && workDept && sectionDept(e.sectionId) === workDept);
+
   // Form choices are limited to the user's department
   const courseChoices = courses.filter((co) => inScope(access, co));
   const sectionFormChoices = sections.filter((sec) => inScope(access, sec));
@@ -152,10 +176,37 @@ const TimetableScreen = ({ route }) => {
     (f) => inScope(access, f) && (!formCourse || f.departmentId === formCourse.departmentId),
   );
 
+  // ---------- WORKFLOW ----------
+
+  const runWorkflow = async (action) => {
+    if (!workDept || workBusy) return;
+    setWorkBusy(true);
+    try {
+      const n = await action(workDept);
+      Alert.alert('Done', `${n} class${n === 1 ? '' : 'es'} updated.`);
+      await load();
+    } catch (e) {
+      Alert.alert('Could not update', e.message);
+    } finally {
+      setWorkBusy(false);
+    }
+  };
+
+  const confirmPublish = () => {
+    const count = drafts.length + waiting.length;
+    Alert.alert(
+      'Publish timetable',
+      `Make ${count} class${count === 1 ? '' : 'es'} live for ${deptNameOf(workDept)}? Teachers will be notified and can see them.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Publish', onPress: () => runWorkflow(publishTimetable) },
+      ],
+    );
+  };
+
   // ---------- ACTIONS ----------
 
   const openNew = () => {
-    if (!access.canEdit) return;
     setForm(emptyForm(day));
     setCheck(null);
     setEditing(true);
@@ -216,8 +267,8 @@ const TimetableScreen = ({ route }) => {
       setCheck(null);
       await load();
       Alert.alert(
-        'Class saved',
-        `${maps.courses[candidate.courseId].name} added on ${candidate.day} at ${candidate.start}.`,
+        'Saved as draft',
+        `${maps.courses[candidate.courseId].name} on ${candidate.day} at ${candidate.start}. Submit the schedule for approval when it's ready.`,
       );
     } catch (e) {
       Alert.alert('Could not save', e.message);
@@ -237,9 +288,10 @@ const TimetableScreen = ({ route }) => {
 
   const onBlockPress = (e) => {
     const course = maps.courses[e.courseId];
+    const st = STATUS_STYLE[e.status] || STATUS_STYLE.published;
     const info = `${maps.sections[e.sectionId]?.name} · Room ${maps.rooms[e.roomId]?.name} · ${
       maps.faculty[e.facultyId]?.name
-    }\n${e.day} ${e.start} to ${fmt(toMin(e.start) + e.durationMins)}`;
+    }\n${e.day} ${e.start} to ${fmt(toMin(e.start) + e.durationMins)}\nStatus: ${st.label}`;
 
     if (!access.canEdit || !isMine(e)) {
       Alert.alert(course?.name || 'Class', info);
@@ -272,7 +324,7 @@ const TimetableScreen = ({ route }) => {
         </Pressable>
 
         <Text style={s.title}>New class</Text>
-        <Text style={s.subtitle}>Pick the details, then check availability before saving.</Text>
+        <Text style={s.subtitle}>Saved as a draft. Submit it for approval when the schedule is ready.</Text>
 
         <Text style={s.fieldLabel}>Course</Text>
         <View style={s.chipWrap}>
@@ -303,7 +355,7 @@ const TimetableScreen = ({ route }) => {
               s={s}
               active={form.facultyId === f.id}
               label={f.name}
-              sub={departments.find((d) => d.id === f.departmentId)?.name}
+              sub={deptNameOf(f.departmentId)}
               onPress={() => setField('facultyId', f.id)}
             />
           ))}
@@ -366,7 +418,7 @@ const TimetableScreen = ({ route }) => {
           onPress={saveClass}
           disabled={!check?.ok || saving}
         >
-          <Text style={s.primaryBtnText}>{saving ? 'Saving…' : 'Save class'}</Text>
+          <Text style={s.primaryBtnText}>{saving ? 'Saving…' : 'Save as draft'}</Text>
         </Pressable>
 
         <Pressable style={s.secondaryBtn} onPress={() => setEditing(false)}>
@@ -383,7 +435,8 @@ const TimetableScreen = ({ route }) => {
     ? 'Your weekly classes'
     : access.canChooseDept
       ? 'All departments'
-      : `${departments.find((d) => d.id === access.departmentId)?.name || ''} department`;
+      : `${deptNameOf(access.departmentId)} department`;
+  const pendingCount = drafts.length + waiting.length;
 
   return (
     <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
@@ -405,6 +458,62 @@ const TimetableScreen = ({ route }) => {
           <Text style={s.errorText}>{loadError}</Text>
           <Text style={s.retry}>Tap to try again</Text>
         </Pressable>
+      ) : null}
+
+      {access.canEdit ? (
+        <View style={s.workBox}>
+          {workDept ? (
+            <>
+              <Text style={s.workTitle}>{deptNameOf(workDept)} · schedule</Text>
+              <View style={s.workStats}>
+                <WorkStat s={s} value={drafts.length} label="Draft" color={c.amber} />
+                <WorkStat s={s} value={waiting.length} label="Waiting" color={c.sky} />
+                <WorkStat s={s} value={live.length} label="Live" color={c.mint} />
+              </View>
+
+              {isRegistrar ? (
+                <View style={s.workRow}>
+                  <Pressable
+                    disabled={workBusy || pendingCount === 0}
+                    onPress={confirmPublish}
+                    style={[s.workBtn, { backgroundColor: c.primary }, (workBusy || pendingCount === 0) && s.busy]}
+                  >
+                    <Text style={[s.workBtnText, { color: c.white }]}>
+                      {pendingCount ? `Publish ${pendingCount}` : 'Nothing to publish'}
+                    </Text>
+                  </Pressable>
+                  {waiting.length > 0 ? (
+                    <Pressable
+                      disabled={workBusy}
+                      onPress={() => runWorkflow(returnTimetable)}
+                      style={[s.workBtn, { backgroundColor: c.surfaceAlt }, workBusy && s.busy]}
+                    >
+                      <Text style={[s.workBtnText, { color: c.muted }]}>Return to draft</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : (
+                <Pressable
+                  disabled={workBusy || drafts.length === 0}
+                  onPress={() => runWorkflow(submitTimetable)}
+                  style={[s.workBtn, { backgroundColor: c.primary }, (workBusy || drafts.length === 0) && s.busy]}
+                >
+                  <Text style={[s.workBtnText, { color: c.white }]}>
+                    {drafts.length ? `Submit ${drafts.length} for approval` : 'Nothing to submit'}
+                  </Text>
+                </Pressable>
+              )}
+
+              <Text style={s.workNote}>
+                {isRegistrar
+                  ? 'Publishing makes these classes visible to teachers and notifies them.'
+                  : 'The Registrar reviews and publishes your schedule. Teachers see classes only after that.'}
+              </Text>
+            </>
+          ) : (
+            <Text style={s.workNote}>Choose a department below to publish its schedule.</Text>
+          )}
+        </View>
       ) : null}
 
       <View style={s.statsRow}>
@@ -472,6 +581,7 @@ const TimetableScreen = ({ route }) => {
             const color = colorFor(e.courseId);
             const clash = clashIds.has(e.id);
             const course = maps.courses[e.courseId];
+            const st = STATUS_STYLE[e.status] || STATUS_STYLE.published;
 
             return (
               <Pressable
@@ -489,11 +599,18 @@ const TimetableScreen = ({ route }) => {
                     <Text style={[s.blockTime, { color: c[color] }]}>
                       {e.start} – {fmt(toMin(e.start) + e.durationMins)}
                     </Text>
-                    {clash ? (
-                      <View style={[s.badge, { backgroundColor: c.redSoft }]}>
-                        <Text style={[s.badgeText, { color: c.red }]}>CLASH</Text>
-                      </View>
-                    ) : null}
+                    <View style={s.badgeRow}>
+                      {access.canEdit ? (
+                        <View style={[s.badge, { backgroundColor: c[`${st.bg}`] }]}>
+                          <Text style={[s.badgeText, { color: c[st.fg] }]}>{st.label}</Text>
+                        </View>
+                      ) : null}
+                      {clash ? (
+                        <View style={[s.badge, { backgroundColor: c.redSoft, marginLeft: 4 }]}>
+                          <Text style={[s.badgeText, { color: c.red }]}>CLASH</Text>
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
                   <Text style={s.blockName} numberOfLines={1}>
                     {course?.name}
@@ -509,14 +626,16 @@ const TimetableScreen = ({ route }) => {
           {dayItems.length === 0 ? (
             <View style={s.emptyWrap}>
               <Text style={s.emptyTitle}>No classes on {day}</Text>
-              <Text style={s.emptyText}>{access.canEdit ? 'Tap + New to schedule one.' : 'Enjoy your free day.'}</Text>
+              <Text style={s.emptyText}>
+                {access.canEdit ? 'Tap + New to add a class.' : 'No live classes on this day.'}
+              </Text>
             </View>
           ) : null}
         </View>
       </View>
 
       <Text style={s.demoNote}>
-        Live data · tap a class to see details{access.canEdit ? ' or delete it' : ''}
+        Tap a class to see details{access.canEdit ? ' or delete it' : ''}. Teachers see only live classes.
       </Text>
     </ScrollView>
   );
@@ -549,11 +668,23 @@ const makeStyles = (c, shadow) =>
     headerRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 16 },
     newBtn: { backgroundColor: c.primary, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 11, ...shadow },
     newBtnText: { color: c.white, fontSize: 13, fontWeight: '800' },
+    busy: { opacity: 0.5 },
 
     errorBox: { backgroundColor: c.redSoft, borderRadius: 18, padding: 14, marginBottom: 14 },
     errorTitle: { fontSize: 13, fontWeight: '800', color: c.red },
     errorText: { fontSize: 11, color: c.red, marginTop: 4 },
     retry: { fontSize: 11, fontWeight: '800', color: c.primary, marginTop: 8 },
+
+    workBox: { backgroundColor: c.surface, borderRadius: 22, padding: 16, marginBottom: 16, ...shadow },
+    workTitle: { fontSize: 14, fontWeight: '800', color: c.text },
+    workStats: { flexDirection: 'row', marginHorizontal: -5, marginTop: 12 },
+    workStat: { flex: 1, backgroundColor: c.surfaceAlt, borderRadius: 14, paddingVertical: 10, alignItems: 'center', marginHorizontal: 5 },
+    workStatValue: { fontSize: 18, fontWeight: '800' },
+    workStatLabel: { fontSize: 10, color: c.muted, fontWeight: '700', marginTop: 2 },
+    workRow: { flexDirection: 'row', marginHorizontal: -5, marginTop: 14 },
+    workBtn: { flex: 1, borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginHorizontal: 5 },
+    workBtnText: { fontSize: 13, fontWeight: '800' },
+    workNote: { fontSize: 11, color: c.muted, marginTop: 12, lineHeight: 16 },
 
     statsRow: { flexDirection: 'row', marginHorizontal: -5, marginBottom: 18 },
     statCard: { flex: 1, backgroundColor: c.surface, borderRadius: 20, padding: 14, marginHorizontal: 5, ...shadow },
@@ -593,13 +724,14 @@ const makeStyles = (c, shadow) =>
     blockTime: { fontSize: 10, fontWeight: '800' },
     blockName: { fontSize: 13, fontWeight: '800', color: c.text, marginTop: 2 },
     blockMeta: { fontSize: 10, color: c.muted, marginTop: 2 },
+    badgeRow: { flexDirection: 'row', alignItems: 'center' },
     badge: { borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 },
     badgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.8 },
 
     emptyWrap: { position: 'absolute', top: 80, left: 0, right: 0, alignItems: 'center' },
     emptyTitle: { fontSize: 14, fontWeight: '800', color: c.text },
-    emptyText: { fontSize: 12, color: c.muted, marginTop: 4 },
-    demoNote: { fontSize: 10, color: c.muted, textAlign: 'center', marginTop: 16 },
+    emptyText: { fontSize: 12, color: c.muted, marginTop: 4, textAlign: 'center' },
+    demoNote: { fontSize: 10, color: c.muted, textAlign: 'center', marginTop: 16, lineHeight: 15 },
 
     backRow: { marginBottom: 14 },
     backText: { fontSize: 13, fontWeight: '800', color: c.primary },
