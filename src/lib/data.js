@@ -248,3 +248,20 @@ export const returnTimetable = async (departmentId) => {
   if (error) throw new Error(error.message);
   return data;
 };
+
+// AI SCHEDULING: slots are calculated on the server, so the rules see every class
+export const fetchSuggestedSlots = async ({ courseId, sectionId, facultyId }) => {
+  const { data, error } = await supabase.rpc('suggest_slots', {
+    p_course: courseId,
+    p_section: sectionId,
+    p_faculty: facultyId,
+  });
+  if (error) throw new Error(error.message);
+  return (data || []).map((r) => ({
+    day: r.out_day,
+    start: r.out_start,
+    roomId: r.out_room_id,
+    roomName: r.out_room_name,
+    score: r.out_score,
+  }));
+};

@@ -1,90 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, Pressable, ScrollView, StyleSheet, Alert, ActivityIndicator } from 'react-native';
-import { DAYS } from '../data/sampleData';
-import { findConflicts } from '../utils/conflicts';
 import { useTheme } from '../theme/theme';
 import { getAccess, inScope, ROLE } from '../utils/permissions';
 import {
   fetchCourses,
   fetchSections,
   fetchFaculty,
-  fetchRooms,
-  fetchTimetable,
   fetchDepartments,
+  fetchSuggestedSlots,
   saveTimetableEntry,
 } from '../lib/data';
 import { Chip, StatsRow, StatTile, ScopeBanner, EmptyCard } from '../components/ui';
 
-const START_TIMES = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00'];
-const DAY_END = 17 * 60;
 const REQUIRED_OPTIONS = [1, 2, 3, 4, 5];
 
-const toMin = (t) => {
-  const [h, m] = t.split(':').map(Number);
-  return h * 60 + m;
-};
-const fmt = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
-
-// Ranking only. The hard rules (clashes, room fit, weekly hours) remove invalid slots first.
-const scoreSlot = (start, teacherDay, sectionDay) => {
-  let score = 100;
-  score -= teacherDay * 10; // lighter days for the teacher score higher
-  score -= sectionDay * 6; // spread a section's classes across the week
-  const hour = Number(start.split(':')[0]);
-  if (hour < 9 || hour > 14) score -= 5; // prefer mid-day
-  return Math.max(55, Math.min(98, score));
-};
-
-const findSlots = ({ course, section, faculty, rooms, timetable }) => {
-  const fitRooms = rooms.filter((r) => r.type === course.roomType && r.capacity >= section.studentCount);
-  const hoursNow =
-    timetable.filter((t) => t.facultyId === faculty.id).reduce((sum, t) => sum + t.durationMins, 0) / 60;
-  const withinHours = hoursNow + course.durationMins / 60 <= faculty.maxHoursPerWeek;
-
-  let checked = 0;
-  const free = [];
-
-  DAYS.forEach((day) => {
-    START_TIMES.forEach((start) => {
-      const startMin = toMin(start);
-      if (startMin + course.durationMins > DAY_END) return;
-
-      fitRooms.forEach((room) => {
-        checked += 1;
-        if (!withinHours) return;
-
-        const candidate = {
-          courseId: course.id,
-          sectionId: section.id,
-          facultyId: faculty.id,
-          roomId: room.id,
-          day,
-          start,
-          durationMins: course.durationMins,
-        };
-        if (findConflicts(timetable, candidate, null).length > 0) return;
-
-        const teacherDay = timetable.filter((t) => t.facultyId === faculty.id && t.day === day).length;
-        const sectionDay = timetable.filter((t) => t.sectionId === section.id && t.day === day).length;
-
-        free.push({
-          ...candidate,
-          key: `${day}-${start}-${room.id}`,
-          room,
-          end: fmt(startMin + course.durationMins),
-          score: scoreSlot(start, teacherDay, sectionDay),
-        });
-      });
-    });
+// The best slot on each day, then the strongest three overall
+const bestPerDay = (slots) => {
+  const byDay = {};
+  slots.forEach((sl) => {
+    if (!byDay[sl.day] || sl.score > byDay[sl.day].score) byDay[sl.day] = sl;
   });
-
-  // Best slot per day, then the strongest overall
-  const slots = DAYS.map((day) => free.filter((x) => x.day === day).sort((a, b) => b.score - a.score)[0])
-    .filter(Boolean)
+  return Object.values(byDay)
     .sort((a, b) => b.score - a.score)
-    .slice(0, 3);
-
-  return { slots, checked, freeCount: free.length, withinHours };
+    .slice(0, 3)
+    .map((sl) => ({ ...sl, key: `${sl.day}-${sl.start}-${sl.roomId}` }));
 };
 
 const AiSchedulingScreen = ({ route }) => {
@@ -95,27 +34,34 @@ const AiSchedulingScreen = ({ route }) => {
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [data, setData] = useState(null);
+  const [courses, setCourses] = useState([]);
+  const [sections, setSections] = useState([]);
+  const [faculty, setFaculty] = useState([]);
+  const [departments, setDepartments] = useState([]);
+
   const [courseId, setCourseId] = useState('');
   const [sectionId, setSectionId] = useState('');
   const [facultyId, setFacultyId] = useState('');
   const [required, setRequired] = useState(1);
-  const [analyzed, setAnalyzed] = useState(false);
+
+  const [analyzing, setAnalyzing] = useState(false);
+  const [result, setResult] = useState(null);
   const [adding, setAdding] = useState('');
 
   const load = async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [co, se, fa, ro, tt, de] = await Promise.all([
+      const [co, se, fa, de] = await Promise.all([
         fetchCourses(),
         fetchSections(),
         fetchFaculty(),
-        fetchRooms(),
-        fetchTimetable(),
         fetchDepartments(),
       ]);
-      setData({ courses: co, sections: se, faculty: fa, rooms: ro, timetable: tt, departments: de });
+      setCourses(co);
+      setSections(se);
+      setFaculty(fa);
+      setDepartments(de);
     } catch (e) {
       setLoadError(e.message);
     } finally {
@@ -128,59 +74,68 @@ const AiSchedulingScreen = ({ route }) => {
     else setLoading(false);
   }, []);
 
-  // Only what this user may schedule
-  const scope = useMemo(() => {
-    if (!data) return null;
-    return {
-      courses: data.courses.filter((co) => inScope(access, co)),
-      sections: data.sections.filter((sec) => inScope(access, sec)),
-      faculty: data.faculty.filter((f) => inScope(access, f)),
-      rooms: data.rooms.filter((r) => inScope(access, r)),
-    };
-  }, [data, access.scoped, access.departmentId]);
+  const scopedCourses = courses.filter((co) => inScope(access, co));
+  const scopedSections = sections.filter((sec) => inScope(access, sec));
+  const course = courses.find((co) => co.id === courseId);
+  const section = sections.find((sec) => sec.id === sectionId);
+  const teacher = faculty.find((f) => f.id === facultyId);
+  const facultyChoices = faculty.filter(
+    (f) => inScope(access, f) && (!course || f.departmentId === course.departmentId),
+  );
+  const deptName = (id) => departments.find((d) => d.id === id)?.name || '';
 
-  const course = scope?.courses.find((co) => co.id === courseId);
-  const section = scope?.sections.find((sec) => sec.id === sectionId);
-  const faculty = scope?.faculty.find((f) => f.id === facultyId);
-  const facultyChoices = scope ? scope.faculty.filter((f) => !course || f.departmentId === course.departmentId) : [];
-  const deptName = (id) => data?.departments.find((d) => d.id === id)?.name || '';
-
-  // Recalculated whenever the timetable changes, so a suggestion disappears once it's added
-  const result = useMemo(() => {
-    if (!analyzed || !course || !section || !faculty || !data) return null;
-    return findSlots({ course, section, faculty, rooms: scope.rooms, timetable: data.timetable });
-  }, [analyzed, course, section, faculty, data, scope]);
-
-  const pick = (setter) => (value) => {
-    setter(value);
-    setAnalyzed(false);
+  // Changing a choice clears the old result
+  const pickCourse = (id) => {
+    setCourseId(id);
+    setFacultyId('');
+    setResult(null);
+  };
+  const pickSection = (id) => {
+    setSectionId(id);
+    setResult(null);
+  };
+  const pickFaculty = (id) => {
+    setFacultyId(id);
+    setResult(null);
   };
 
-  const analyze = () => {
-    if (!course || !section || !faculty) {
+  const analyze = async () => {
+    if (!courseId || !sectionId || !facultyId) {
       Alert.alert('Choose first', 'Pick a course, a section and a faculty member.');
       return;
     }
-    setAnalyzed(true);
+    setAnalyzing(true);
+    setResult(null);
+    try {
+      const slots = await fetchSuggestedSlots({ courseId, sectionId, facultyId });
+      setResult({ slots: bestPerDay(slots), freeCount: slots.length });
+    } catch (e) {
+      setResult({ error: e.message });
+    } finally {
+      setAnalyzing(false);
+    }
   };
 
   const addSlot = async (slot) => {
-    if (!access.canEdit || adding) return;
+    if (!access.canEdit || adding || !course) return;
     setAdding(slot.key);
     try {
       await saveTimetableEntry({
-        courseId: slot.courseId,
-        sectionId: slot.sectionId,
-        facultyId: slot.facultyId,
+        courseId,
+        sectionId,
+        facultyId,
         roomId: slot.roomId,
         day: slot.day,
         start: slot.start,
-        durationMins: slot.durationMins,
+        durationMins: course.durationMins,
       });
-      Alert.alert('Added to timetable', `${course.name} on ${slot.day} at ${slot.start} in ${slot.room.name}.`);
-      await load();
+      Alert.alert(
+        'Added as draft',
+        `${course.name} on ${slot.day} at ${slot.start} in ${slot.roomName}. Submit it for approval from Timetable.`,
+      );
+      await analyze();
     } catch (e) {
-      // The database rules report the reason, for example a clash or a wrong room type
+      // The database reports the reason, such as a clash or a wrong room
       Alert.alert('Could not add', e.message);
     } finally {
       setAdding('');
@@ -198,7 +153,7 @@ const AiSchedulingScreen = ({ route }) => {
     );
   }
 
-  if (loading && !data) {
+  if (loading && courses.length === 0) {
     return (
       <View style={s.center}>
         <ActivityIndicator color={c.primary} />
@@ -208,9 +163,9 @@ const AiSchedulingScreen = ({ route }) => {
   }
 
   return (
-    <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
+    <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
       <Text style={s.title}>AI Scheduling</Text>
-      <Text style={s.subtitle}>Find the best free slots for a class · live</Text>
+      <Text style={s.subtitle}>Best free slots, checked against the whole university</Text>
 
       {loadError ? (
         <Pressable style={s.errorBox} onPress={load}>
@@ -224,25 +179,25 @@ const AiSchedulingScreen = ({ route }) => {
 
       <ScopeBanner
         title={access.canChooseDept ? '' : deptName(access.departmentId)}
-        text="You can only schedule courses, sections and faculty in your department."
+        text="Slots are checked on the server against every class, so a suggestion can't clash with another department."
       />
 
       <Text style={s.sectionLabel}>COURSE</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
-        {(scope?.courses || []).map((co) => (
-          <Chip key={co.id} label={co.code} sub={co.name} active={courseId === co.id} onPress={() => pick(setCourseId)(co.id)} />
+        {scopedCourses.map((co) => (
+          <Chip key={co.id} label={co.code} sub={co.name} active={courseId === co.id} onPress={() => pickCourse(co.id)} />
         ))}
       </ScrollView>
 
       <Text style={s.sectionLabel}>SECTION</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
-        {(scope?.sections || []).map((sec) => (
+        {scopedSections.map((sec) => (
           <Chip
             key={sec.id}
             label={sec.name}
             sub={`${sec.studentCount} students`}
             active={sectionId === sec.id}
-            onPress={() => pick(setSectionId)(sec.id)}
+            onPress={() => pickSection(sec.id)}
           />
         ))}
       </ScrollView>
@@ -250,13 +205,7 @@ const AiSchedulingScreen = ({ route }) => {
       <Text style={s.sectionLabel}>FACULTY</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
         {facultyChoices.map((f) => (
-          <Chip
-            key={f.id}
-            label={f.name}
-            sub={deptName(f.departmentId)}
-            active={facultyId === f.id}
-            onPress={() => pick(setFacultyId)(f.id)}
-          />
+          <Chip key={f.id} label={f.name} sub={deptName(f.departmentId)} active={facultyId === f.id} onPress={() => pickFaculty(f.id)} />
         ))}
       </ScrollView>
 
@@ -267,23 +216,31 @@ const AiSchedulingScreen = ({ route }) => {
         ))}
       </ScrollView>
 
-      <Pressable style={({ pressed }) => [s.runBtn, pressed && s.pressed]} onPress={analyze}>
-        <Text style={s.runText}>Analyze schedule →</Text>
+      <Pressable
+        disabled={analyzing}
+        style={({ pressed }) => [s.runBtn, pressed && s.pressed, analyzing && s.busy]}
+        onPress={analyze}
+      >
+        {analyzing ? <ActivityIndicator color={c.white} /> : <Text style={s.runText}>Analyze schedule →</Text>}
       </Pressable>
 
-      {result ? (
+      {result?.error ? (
+        <View style={s.errorBox}>
+          <Text style={s.errorTitle}>Could not analyze</Text>
+          <Text style={s.errorText}>{result.error}</Text>
+        </View>
+      ) : null}
+
+      {result && !result.error ? (
         <>
           <Text style={s.sectionLabel}>RESULT</Text>
           <StatsRow>
-            <StatTile value={result.checked} label="Checked" color={c.sky} />
             <StatTile value={result.freeCount} label="Free options" color={c.mint} />
             <StatTile value={result.slots.length} label="Suggested" color={c.primary} />
           </StatsRow>
 
-          {!result.withinHours ? (
-            <EmptyCard text={`${faculty.name} would go over their weekly hours with this class. Choose another teacher or lower the load.`} />
-          ) : result.slots.length === 0 ? (
-            <EmptyCard text="No free slot fits this course. Try another section, faculty member or room type." />
+          {result.slots.length === 0 ? (
+            <EmptyCard text="No slot fits right now. Check the teacher's weekly hours, the room type and size, or try another section or teacher." />
           ) : (
             result.slots.map((slot, i) => (
               <View key={slot.key} style={s.slotCard}>
@@ -294,13 +251,11 @@ const AiSchedulingScreen = ({ route }) => {
                     </Text>
                   </View>
                   <Text style={s.slotTime}>
-                    {slot.day} · {slot.start}–{slot.end}
+                    {slot.day} · {slot.start}
                   </Text>
                 </View>
 
-                <Text style={s.slotRoom}>
-                  {slot.room.name} · {slot.room.type} · {slot.room.capacity} seats
-                </Text>
+                <Text style={s.slotRoom}>{slot.roomName}</Text>
 
                 <View style={s.scoreRow}>
                   <View style={s.scoreTrack}>
@@ -310,29 +265,29 @@ const AiSchedulingScreen = ({ route }) => {
                 </View>
 
                 <View style={s.reasons}>
-                  <Text style={s.reason}>✓ No teacher, section or room clash</Text>
+                  <Text style={s.reason}>✓ No teacher, section or room clash in any department</Text>
                   <Text style={s.reason}>✓ Room type and size fit this section</Text>
                   <Text style={s.reason}>✓ Teacher stays within weekly hours</Text>
                 </View>
 
                 {access.canEdit ? (
                   <Pressable
-                    style={({ pressed }) => [s.addBtn, pressed && s.pressed, adding === slot.key && s.addBtnBusy]}
-                    onPress={() => addSlot(slot)}
                     disabled={!!adding}
+                    style={({ pressed }) => [s.addBtn, pressed && s.pressed, adding === slot.key && s.busy]}
+                    onPress={() => addSlot(slot)}
                   >
-                    <Text style={s.addText}>{adding === slot.key ? 'Adding…' : 'Add to timetable'}</Text>
+                    <Text style={s.addText}>{adding === slot.key ? 'Adding…' : 'Add as draft'}</Text>
                   </Pressable>
                 ) : null}
               </View>
             ))
           )}
 
-          {result.withinHours && result.slots.length > 0 && result.slots.length < required ? (
+          {result.slots.length > 0 && result.slots.length < required ? (
             <View style={s.warnBox}>
               <Text style={s.warnText}>
                 Only {result.slots.length} free day{result.slots.length > 1 ? 's' : ''} found, but you need {required}. Free
-                up time or change the room type.
+                up time, or change the room type.
               </Text>
             </View>
           ) : null}
@@ -342,9 +297,10 @@ const AiSchedulingScreen = ({ route }) => {
       <View style={s.engineBox}>
         <Text style={s.engineTitle}>How it works</Text>
         <Text style={s.engineText}>
-          Hard rules come first: no teacher, section or room clashes, correct room type and size, and weekly hours. Only
-          valid slots are ranked. Adding a slot saves it through the database, which checks the same rules again, so
-          nothing can bypass them. A trained model can replace the ranking later.
+          The database checks every rule before it suggests a slot: no clashes for the teacher, section or room, the room
+          type and size, and the teacher's weekly hours. The ranking prefers lighter days for the teacher and spreads the
+          section's classes across the week. Adding a slot saves it as a draft, and the same rules are checked again on
+          save.
         </Text>
       </View>
     </ScrollView>
@@ -359,18 +315,28 @@ const makeStyles = (c, shadow) =>
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 80 },
     loadingText: { fontSize: 12, color: c.muted, marginTop: 10 },
     pressed: { opacity: 0.9, transform: [{ scale: 0.98 }] },
+    busy: { opacity: 0.6 },
     title: { fontSize: 26, fontWeight: '800', color: c.text },
     subtitle: { fontSize: 12, color: c.muted, marginTop: 3 },
 
     errorBox: { backgroundColor: c.redSoft, borderRadius: 18, padding: 14, marginTop: 14 },
     errorTitle: { fontSize: 13, fontWeight: '800', color: c.red },
-    errorText: { fontSize: 11, color: c.red, marginTop: 4 },
+    errorText: { fontSize: 11, color: c.red, marginTop: 4, lineHeight: 16 },
     retry: { fontSize: 11, fontWeight: '800', color: c.primary, marginTop: 8 },
 
     sectionLabel: { fontSize: 11, fontWeight: '800', color: c.muted, letterSpacing: 1.2, marginTop: 12, marginBottom: 8 },
     filterRow: { paddingBottom: 4 },
 
-    runBtn: { backgroundColor: c.primary, borderRadius: 18, paddingVertical: 16, alignItems: 'center', marginTop: 18, ...shadow },
+    runBtn: {
+      backgroundColor: c.primary,
+      borderRadius: 18,
+      paddingVertical: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 54,
+      marginTop: 18,
+      ...shadow,
+    },
     runText: { color: c.white, fontSize: 15, fontWeight: '800' },
 
     slotCard: { backgroundColor: c.surface, borderRadius: 22, padding: 16, marginTop: 12, ...shadow },
@@ -389,7 +355,6 @@ const makeStyles = (c, shadow) =>
     reason: { fontSize: 12, color: c.text, lineHeight: 19 },
 
     addBtn: { backgroundColor: c.primary, borderRadius: 14, paddingVertical: 12, alignItems: 'center', marginTop: 12 },
-    addBtnBusy: { opacity: 0.6 },
     addText: { color: c.white, fontSize: 13, fontWeight: '800' },
 
     warnBox: { backgroundColor: c.amberSoft, borderRadius: 16, padding: 14, marginTop: 6 },
