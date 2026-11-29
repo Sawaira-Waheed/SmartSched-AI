@@ -23,7 +23,7 @@ const toCourse = (r) => ({
 const toSection = (r) => ({
   id: r.id,
   name: r.name,
-  semester: r.semester,
+  sessionYear: r.session_year,
   studentCount: r.student_count,
   departmentId: r.department_id,
 });
@@ -143,7 +143,7 @@ export const deleteCourse = async (id) => {
 export const saveSection = async (record) => {
   const row = {
     name: record.name,
-    semester: record.semester,
+    session_year: record.sessionYear,
     student_count: record.studentCount,
     department_id: record.departmentId,
   };
@@ -309,4 +309,24 @@ export const saveNotificationPrefs = async (prefs) => {
     updated_at: new Date().toISOString(),
   });
   if (error) throw new Error(error.message);
+};
+
+// SESSION COURSES (which courses a session offers)
+export const fetchSessionCourses = async () =>
+  unwrap(supabase.from('session_courses').select('section_id, course_id'));
+
+export const setSessionCourse = async ({ sectionId, courseId, offered }) => {
+  if (offered) {
+    const { error } = await supabase
+      .from('session_courses')
+      .upsert({ section_id: sectionId, course_id: courseId }, { onConflict: 'section_id,course_id' });
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await supabase
+      .from('session_courses')
+      .delete()
+      .eq('section_id', sectionId)
+      .eq('course_id', courseId);
+    if (error) throw new Error(error.message);
+  }
 };
