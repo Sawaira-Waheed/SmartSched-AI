@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useTheme } from '../theme/theme';
 import { signInTracked, checkAccount } from '../lib/auth';
+import AppLogo from '../components/AppLogo';
 
 const STATUS_MESSAGE = {
   pending: 'Your account is waiting for Registrar approval.',
@@ -87,9 +88,7 @@ const LoginScreen = ({ navigation }) => {
     <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={s.brandWrap}>
-          <View style={s.logo}>
-            <Text style={s.logoText}>S</Text>
-          </View>
+                    <AppLogo size={64} />
           <Text style={s.brand}>
             SmartSched <Text style={s.brandAi}>AI</Text>
           </Text>

@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, ActivityIndicator, StatusBar } from 'react-nati
 import { useTheme } from '../theme/theme';
 import { supabase } from '../lib/supabase';
 import { checkAccount } from '../lib/auth';
+import AppLogo from '../components/AppLogo';
 
 const SplashScreen = ({ navigation }) => {
   const { c, mode, shadow } = useTheme();
@@ -50,9 +51,8 @@ const SplashScreen = ({ navigation }) => {
       <View style={s.blobTop} />
       <View style={s.blobBottom} />
 
-      <View style={s.logo}>
-        <Text style={s.logoText}>S</Text>
-        <View style={s.logoDot} />
+      <View style={s.logoWrap}>
+        <AppLogo size={120} />
       </View>
 
       <Text style={s.brand}>
@@ -75,9 +75,7 @@ const makeStyles = (c, shadow) =>
     container: { flex: 1, backgroundColor: c.bg, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
     blobTop: { position: 'absolute', width: 260, height: 260, borderRadius: 130, backgroundColor: c.primarySoft, top: -110, right: -90 },
     blobBottom: { position: 'absolute', width: 220, height: 220, borderRadius: 110, backgroundColor: c.skySoft, bottom: -100, left: -80 },
-    logo: { width: 110, height: 110, borderRadius: 34, backgroundColor: c.primary, alignItems: 'center', justifyContent: 'center', ...shadow },
-    logoText: { color: c.white, fontSize: 56, fontWeight: '800' },
-    logoDot: { position: 'absolute', top: 18, right: 18, width: 12, height: 12, borderRadius: 6, backgroundColor: c.pink },
+    logoWrap: { borderRadius: 34, ...shadow },
     brand: { fontSize: 28, fontWeight: '800', color: c.text, marginTop: 26, letterSpacing: 0.3 },
     brandAi: { color: c.primary },
     tagline: { fontSize: 13, color: c.muted, marginTop: 8, textAlign: 'center', paddingHorizontal: 30 },

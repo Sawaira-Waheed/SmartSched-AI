@@ -1,125 +1,42 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import Svg, { Defs, LinearGradient, Stop, Rect, Path } from 'react-native-svg';
 
-const Logo = ({ size = 'small', showAppName = false }) => {
-  if (size === 'large') {
-    return (
-      <View style={styles.largeLogoOuter}>
-        <View style={styles.largeLogoInner}>
-          <Text style={styles.largeLogoS}>S</Text>
-          <View style={styles.largeAiDot} />
-        </View>
-      </View>
-    );
-  }
+// SmartSched AI logo. Brand colors stay the same in light and dark mode.
+// Usage: <AppLogo size={64} />
+const AppLogo = ({ size = 64, style }) => (
+  <Svg width={size} height={size} viewBox="0 0 512 512" style={style}>
+    <Defs>
+      <LinearGradient id="smartschedBg" x1="0" y1="0" x2="1" y2="1">
+        <Stop offset="0" stopColor="#2DD4BF" />
+        <Stop offset="1" stopColor="#0E7C86" />
+      </LinearGradient>
+    </Defs>
 
-  return (
-    <>
-      <View style={styles.smallLogo}>
-        <Text style={styles.smallLogoText}>S</Text>
-        <View style={styles.smallDot} />
-      </View>
+    <Rect x="0" y="0" width="512" height="512" rx="120" fill="url(#smartschedBg)" />
 
-      {showAppName && (
-        <Text style={styles.appName}>
-          SmartSched
-          <Text style={styles.aiText}> AI</Text>
-        </Text>
-      )}
-    </>
-  );
-};
+    <Rect x="176" y="132" width="24" height="52" rx="12" fill="#CFFAFE" />
+    <Rect x="312" y="132" width="24" height="52" rx="12" fill="#CFFAFE" />
 
-export default Logo;
+    <Rect x="116" y="156" width="280" height="240" rx="40" fill="#FFFFFF" />
+    <Rect x="116" y="156" width="280" height="72" rx="40" fill="#0E7C86" />
+    <Rect x="116" y="196" width="280" height="32" fill="#0E7C86" />
 
-const styles = StyleSheet.create({
-  // Large Logo (for Splash)
-  largeLogoOuter: {
-    width: 108,
-    height: 108,
-    borderRadius: 32,
-    backgroundColor: '#E5DEFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#6C3BFF',
-    shadowOffset: {
-      width: 0,
-      height: 8,
-    },
-    shadowOpacity: 0.18,
-    shadowRadius: 18,
-    elevation: 8,
-    marginBottom: 25,
-  },
+    <Rect x="144" y="248" width="64" height="52" rx="14" fill="#2DD4BF" />
+    <Rect x="224" y="248" width="64" height="52" rx="14" fill="#BFF5EE" />
+    <Rect x="304" y="248" width="64" height="52" rx="14" fill="#2DD4BF" />
+    <Rect x="144" y="316" width="64" height="52" rx="14" fill="#BFF5EE" />
+    <Rect x="224" y="316" width="64" height="52" rx="14" fill="#BFF5EE" />
 
-  largeLogoInner: {
-    width: 82,
-    height: 82,
-    borderRadius: 25,
-    backgroundColor: '#6C3BFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
+    <Rect x="304" y="316" width="64" height="52" rx="14" fill="#34D399" />
+    <Path
+      d="M320 342 L332 354 L352 330"
+      stroke="#FFFFFF"
+      strokeWidth="8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      fill="none"
+    />
+  </Svg>
+);
 
-  largeLogoS: {
-    fontSize: 55,
-    fontWeight: '800',
-    color: '#FFFFFF',
-    fontStyle: 'italic',
-  },
-
-  largeAiDot: {
-    position: 'absolute',
-    width: 9,
-    height: 9,
-    borderRadius: 5,
-    backgroundColor: '#BFAEFF',
-    top: 15,
-    right: 15,
-  },
-
-  // Small Logo (for other screens)
-  smallLogo: {
-    width: 58,
-    height: 58,
-    borderRadius: 18,
-    backgroundColor: '#6C3BFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'center',
-    marginBottom: 24,
-    position: 'relative',
-    elevation: 6,
-  },
-
-  smallLogoText: {
-    color: '#FFFFFF',
-    fontSize: 32,
-    fontWeight: '800',
-    fontStyle: 'italic',
-  },
-
-  smallDot: {
-    position: 'absolute',
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#BFAEFF',
-    top: 9,
-    right: 9,
-  },
-
-  // App Name
-  appName: {
-    fontSize: 34,
-    fontWeight: '800',
-    color: '#24104F',
-    letterSpacing: -1,
-    textAlign: 'center',
-  },
-
-  aiText: {
-    color: '#6C3BFF',
-  },
-});
+export default AppLogo;
