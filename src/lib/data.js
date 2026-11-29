@@ -330,3 +330,9 @@ export const setSessionCourse = async ({ sectionId, courseId, offered }) => {
     if (error) throw new Error(error.message);
   }
 };
+
+export const fetchDashboardSuggestions = async (departmentId) => {
+  const { data, error } = await supabase.rpc('dashboard_suggestions', { p_dept: departmentId });
+  if (error) throw new Error(error.message);
+  return data || [];
+};

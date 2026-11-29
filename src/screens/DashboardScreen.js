@@ -11,9 +11,12 @@ import {
   fetchRooms,
   fetchTimetable,
   fetchUnavailableSlots,
+  submitTimetable,
+  publishTimetable,
 } from '../lib/data';
 import { findConflicts } from '../utils/conflicts';
 import { getAccess, inScope, ROLE } from '../utils/permissions';
+import AiSuggestionsCard from '../components/AiSuggestionsCard';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const CARD_INNER_W = SCREEN_W - 40 - 36;
@@ -236,6 +239,7 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [data, setData] = useState(null);
+  const [workBusy, setWorkBusy] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -278,24 +282,20 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
 
     const sectionDept = (sectionId) => data.sections.find((sec) => sec.id === sectionId)?.departmentId;
 
-    // Who the user can see
     const myFaculty = data.faculty.filter((f) => (role === ROLE.FACULTY ? f.id === data.myFacultyId : inScope(access, f)));
     const myRooms = data.rooms.filter((r) => inScope(access, r));
     const myEntries = data.timetable.filter((t) =>
       role === ROLE.FACULTY ? t.facultyId === data.myFacultyId : inScope(access, { departmentId: sectionDept(t.sectionId) }),
     );
 
-    // Clashes are found on the full timetable, then limited to this user's classes
     const clashIds = new Set();
     data.timetable.forEach((e) => {
       if (findConflicts(data.timetable, e, e.id).length) clashIds.add(e.id);
     });
     const myClashes = myEntries.filter((e) => clashIds.has(e.id)).length;
 
-    // Weekly load per day
     const perDay = DAY_KEYS.map((d) => myEntries.filter((e) => e.day === d).length);
 
-    // Teacher load: classes and hours against each teacher's limit
     const loads = myFaculty.map((f) => {
       const hours = myEntries.filter((e) => e.facultyId === f.id).reduce((sum, e) => sum + e.durationMins, 0) / 60;
       return { id: f.id, name: f.name, hours, max: f.maxHoursPerWeek, percent: (hours / f.maxHoursPerWeek) * 100 };
@@ -303,17 +303,12 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
     const overloaded = loads.filter((l) => l.hours > l.max).length;
     const avgLoad = loads.length ? loads.reduce((sum, l) => sum + Math.min(l.percent, 100), 0) / loads.length : 0;
 
-    // Room use across the week
     const roomHours = myRooms.map((r) => {
       const minutes = myEntries.filter((e) => e.roomId === r.id).reduce((sum, e) => sum + e.durationMins, 0);
       return { id: r.id, name: r.name, type: r.type, percent: (minutes / WEEK_MINUTES) * 100 };
     });
-    const labRooms = roomHours.filter((r) => r.type === 'Lab');
-    const lectureRooms = roomHours.filter((r) => r.type === 'Lecture');
     const avgOf = (list) => (list.length ? list.reduce((sum, r) => sum + r.percent, 0) / list.length : 0);
-    const roomUse = avgOf(roomHours);
 
-    // Availability heatmap: booked / limited / open / free for each 2-hour block
     const heat = SLOT_HOURS.map((hour) =>
       DAY_KEYS.map((day) => {
         const booked = myEntries.some((e) => {
@@ -331,7 +326,6 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
       }),
     );
 
-    // Department breakdown (registrar sees all departments, HOD sees own)
     const deptRows = data.departments
       .filter((d) => inScope(access, { departmentId: d.id }))
       .map((d) => ({
@@ -341,23 +335,56 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
         teachers: data.faculty.filter((f) => f.departmentId === d.id).length,
       }));
 
+    // Workflow counts for this user's department (HOD) or the department chosen by the Registrar
+    const workDept = access.scoped ? access.departmentId : null;
+    const inWorkDept = (e) => !workDept || sectionDept(e.sectionId) === workDept;
+    const counts = {
+      draft: data.timetable.filter((e) => e.status === 'draft' && inWorkDept(e)).length,
+      submitted: data.timetable.filter((e) => e.status === 'submitted' && inWorkDept(e)).length,
+      published: data.timetable.filter((e) => e.status === 'published' && inWorkDept(e)).length,
+    };
+
     return {
       myFaculty,
       myRooms,
       myEntries,
       myClashes,
       perDay,
-      loads,
       overloaded,
       avgLoad: Math.round(avgLoad),
-      roomUse: Math.round(roomUse),
-      labUse: Math.round(avgOf(labRooms)),
-      lectureUse: Math.round(avgOf(lectureRooms)),
+      roomUse: Math.round(avgOf(roomHours)),
+      labUse: Math.round(avgOf(roomHours.filter((r) => r.type === 'Lab'))),
+      lectureUse: Math.round(avgOf(roomHours.filter((r) => r.type === 'Lecture'))),
       heat,
       deptRows,
       totalClasses: myEntries.length,
+      counts,
+      workDept,
     };
   }, [data, role, access.departmentId]);
+
+  // ----- workflow actions (HOD submits, Registrar publishes) -----
+  const runWork = async (action, verb) => {
+    if (workBusy || !computed?.workDept) return;
+    setWorkBusy(true);
+    try {
+      const n = await action(computed.workDept);
+      Alert.alert('Done', `${n} class${n === 1 ? '' : 'es'} ${verb}.`);
+      await load();
+    } catch (e) {
+      Alert.alert('Could not update', e.message);
+    } finally {
+      setWorkBusy(false);
+    }
+  };
+
+  const confirmPublish = () => {
+    const n = computed.counts.draft + computed.counts.submitted;
+    Alert.alert('Publish timetable', `Make ${n} class${n === 1 ? '' : 'es'} live? Teachers will be notified.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Publish', onPress: () => runWork(publishTimetable, 'published') },
+    ]);
+  };
 
   if (loading && !data) {
     return (
@@ -369,14 +396,10 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
   }
 
   const heroTitle =
-    role === ROLE.REGISTRAR
-      ? 'Institution overview'
-      : role === ROLE.HOD
-        ? 'Department overview'
-        : 'Your teaching week';
+    role === ROLE.REGISTRAR ? 'Institution overview' : role === ROLE.HOD ? 'Department overview' : 'Your teaching week';
   const heroValue = computed ? Math.min(Math.round(computed.avgLoad), 100) : 0;
   const peakIndex = computed ? computed.perDay.indexOf(Math.max(...computed.perDay)) : 0;
-  const peakDay = DAY_KEYS[peakIndex] ? DAYS[peakIndex] : 'MON';
+  const peakDay = DAYS[peakIndex] || 'MON';
   const initial = userName.charAt(0).toUpperCase();
 
   const roleLabel = role === ROLE.REGISTRAR ? 'REGISTRAR' : role === ROLE.HOD ? 'HOD' : 'FACULTY';
@@ -402,6 +425,9 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
           { label: 'Clashes', value: computed?.myClashes || 0, colorKey: computed?.myClashes ? 'red' : 'mint' },
         ];
 
+  const counts = computed?.counts || { draft: 0, submitted: 0, published: 0 };
+  const pending = counts.draft + counts.submitted;
+
   return (
     <View style={s.container}>
       <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
@@ -421,7 +447,7 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
             <Text style={s.iconGlyph}>{themeMode === 'light' ? '☾' : '☀'}</Text>
           </Pressable>
 
-                    <Pressable
+          <Pressable
             style={s.avatar}
             onPress={() => navigation.navigate('profile', route?.params)}
             accessibilityRole="button"
@@ -465,6 +491,59 @@ const DashboardScreen = ({ route, navigation, themeMode, onToggleTheme }) => {
             <MiniTile s={s} value={computed?.myClashes || 0} label="Clashes" />
           </View>
         </View>
+
+        {/* SCHEDULE WORKFLOW (HOD and Registrar) */}
+        {role !== ROLE.FACULTY && computed?.workDept ? (
+          <View style={s.workCard}>
+            <Text style={s.workTitle}>Schedule status</Text>
+            <Text style={s.workSub}>
+              {pending === 0 && counts.published > 0
+                ? 'Everything is live.'
+                : pending === 0
+                  ? 'No classes yet. Add classes from Timetable or AI Scheduling.'
+                  : role === ROLE.HOD
+                    ? `${pending} class${pending === 1 ? '' : 'es'} waiting to go live.`
+                    : `${pending} class${pending === 1 ? '' : 'es'} ready to review and publish.`}
+            </Text>
+
+            <View style={s.workStats}>
+              <WorkStat s={s} value={counts.draft} label="Draft" color={c.amber} />
+              <WorkStat s={s} value={counts.submitted} label="Waiting" color={c.sky} />
+              <WorkStat s={s} value={counts.published} label="Live" color={c.mint} />
+            </View>
+
+            {role === ROLE.HOD ? (
+              <Pressable
+                disabled={workBusy || counts.draft === 0}
+                onPress={() => runWork(submitTimetable, 'submitted for approval')}
+                style={({ pressed }) => [s.workBtn, pressed && s.pressed, (workBusy || counts.draft === 0) && s.busy]}
+              >
+                <Text style={s.workBtnText}>
+                  {workBusy ? 'Submitting…' : counts.draft ? `Submit ${counts.draft} for approval` : 'Nothing to submit'}
+                </Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                disabled={workBusy || pending === 0}
+                onPress={confirmPublish}
+                style={({ pressed }) => [s.workBtn, pressed && s.pressed, (workBusy || pending === 0) && s.busy]}
+              >
+                <Text style={s.workBtnText}>
+                  {workBusy ? 'Publishing…' : pending ? `Publish ${pending}` : 'Nothing to publish'}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        ) : null}
+
+                {/* AI SUGGESTIONS (HOD and Registrar) */}
+        {role !== ROLE.FACULTY ? (
+          <AiSuggestionsCard
+            isRegistrar={role === ROLE.REGISTRAR}
+            departmentId={access.departmentId}
+            onChanged={load}
+          />
+        ) : null}
 
         {/* OVERVIEW */}
         <Text style={s.sectionTitle}>OVERVIEW</Text>
@@ -582,6 +661,13 @@ const MiniTile = ({ s, value, label }) => (
   </View>
 );
 
+const WorkStat = ({ s, value, label, color }) => (
+  <View style={s.workStat}>
+    <Text style={[s.workStatValue, { color }]}>{value}</Text>
+    <Text style={s.workStatLabel}>{label}</Text>
+  </View>
+);
+
 const LegendItem = ({ s, color, label }) => (
   <View style={s.legendItem}>
     <View style={[s.legendDot, { backgroundColor: color }]} />
@@ -599,6 +685,7 @@ const makeStyles = (c, shadow) =>
     loadingText: { fontSize: 12, color: c.muted, marginTop: 10 },
     rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     pressed: { opacity: 0.9, transform: [{ scale: 0.97 }] },
+    busy: { opacity: 0.6 },
 
     topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingBottom: 18 },
     greetWrap: { flex: 1, marginRight: 10 },
@@ -631,6 +718,16 @@ const makeStyles = (c, shadow) =>
     miniTile: { flex: 1, backgroundColor: c.surface, borderRadius: 18, paddingVertical: 12, alignItems: 'center', marginHorizontal: 5, ...shadow },
     miniValue: { fontSize: 18, fontWeight: '800', color: c.text },
     miniLabel: { fontSize: 10, color: c.muted, fontWeight: '700', marginTop: 3 },
+
+    workCard: { backgroundColor: c.surface, borderRadius: 24, padding: 18, marginHorizontal: 20, marginTop: 18, ...shadow },
+    workTitle: { fontSize: 15, fontWeight: '800', color: c.text },
+    workSub: { fontSize: 12, color: c.muted, marginTop: 4, lineHeight: 17 },
+    workStats: { flexDirection: 'row', marginHorizontal: -5, marginTop: 14 },
+    workStat: { flex: 1, backgroundColor: c.surfaceAlt, borderRadius: 14, paddingVertical: 10, alignItems: 'center', marginHorizontal: 5 },
+    workStatValue: { fontSize: 18, fontWeight: '800' },
+    workStatLabel: { fontSize: 10, color: c.muted, fontWeight: '700', marginTop: 2 },
+    workBtn: { backgroundColor: c.primary, borderRadius: 16, paddingVertical: 14, alignItems: 'center', marginTop: 14 },
+    workBtnText: { color: c.white, fontSize: 13, fontWeight: '800' },
 
     sectionTitle: { fontSize: 12, fontWeight: '800', color: c.muted, letterSpacing: 1.2, marginHorizontal: 22, marginTop: 24, marginBottom: 12 },
 
@@ -671,7 +768,6 @@ const makeStyles = (c, shadow) =>
     legendDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
     legendText: { fontSize: 10, color: c.muted, fontWeight: '700' },
 
-    sectionTitleQa: {},
     qaGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', paddingHorizontal: 20 },
     qaTile: { width: '48%', backgroundColor: c.surface, borderRadius: 24, padding: 16, marginBottom: 12, ...shadow },
     qaIconWrap: { width: 46, height: 46, borderRadius: 23, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
