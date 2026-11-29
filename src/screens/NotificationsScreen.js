@@ -8,6 +8,7 @@ import {
   fetchNotifications,
   fetchNotificationReads,
   markNotificationsRead,
+  fetchNotificationPrefs,
   fetchTimetable,
   fetchSections,
   fetchCourses,
@@ -21,6 +22,14 @@ const TYPE = {
   ai: { glyph: '✦', color: 'primary', soft: 'primarySoft', label: 'AI' },
   updated: { glyph: '✓', color: 'mint', soft: 'mintSoft', label: 'Update' },
   system: { glyph: 'i', color: 'sky', soft: 'skySoft', label: 'System' },
+};
+
+// Which Settings switch controls each type. System messages have no switch, so they always show.
+const PREF_FOR_TYPE = {
+  clash: 'clash',
+  ai: 'ai',
+  updated: 'updates',
+  system: null,
 };
 
 const CLASH_WORD = { teacher: 'Teacher', section: 'Section', room: 'Room' };
@@ -37,6 +46,13 @@ const byId = (list) => Object.fromEntries(list.map((x) => [x.id, x]));
 const timeText = (iso) =>
   new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
+// True if this type should be shown given the user's preferences
+const allowed = (type, prefs) => {
+  const key = PREF_FOR_TYPE[type];
+  if (!key || !prefs) return true;
+  return prefs[key] !== false;
+};
+
 const NotificationsScreen = ({ route }) => {
   const { c, shadow } = useTheme();
   const s = useMemo(() => makeStyles(c, shadow), [c, shadow]);
@@ -52,13 +68,14 @@ const NotificationsScreen = ({ route }) => {
   const [courses, setCourses] = useState({});
   const [departments, setDepartments] = useState({});
   const [myFacultyId, setMyFacultyId] = useState(null);
+  const [prefs, setPrefs] = useState(null);
   const [filter, setFilter] = useState('all');
 
   const load = async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [nt, rd, tt, se, co, de, fa, auth] = await Promise.all([
+      const [nt, rd, tt, se, co, de, fa, pr, auth] = await Promise.all([
         fetchNotifications(),
         fetchNotificationReads(),
         fetchTimetable(),
@@ -66,6 +83,7 @@ const NotificationsScreen = ({ route }) => {
         fetchCourses(),
         fetchDepartments(),
         fetchFaculty(),
+        fetchNotificationPrefs(),
         supabase.auth.getUser(),
       ]);
       const email = auth?.data?.user?.email?.toLowerCase();
@@ -75,6 +93,7 @@ const NotificationsScreen = ({ route }) => {
       setSections(byId(se));
       setCourses(byId(co));
       setDepartments(byId(de));
+      setPrefs(pr);
       setMyFacultyId(fa.find((f) => f.email?.toLowerCase() === email)?.id || null);
     } catch (e) {
       setLoadError(e.message);
@@ -91,6 +110,7 @@ const NotificationsScreen = ({ route }) => {
 
   // Live clash alerts, computed from the timetable the user can see
   const liveItems = useMemo(() => {
+    if (!allowed('clash', prefs)) return [];
     const clashes = buildClashes(entries);
     const mine = clashes.filter((cl) => {
       if (isFaculty) return cl.a.facultyId === myFacultyId || cl.b.facultyId === myFacultyId;
@@ -109,24 +129,27 @@ const NotificationsScreen = ({ route }) => {
       read: false,
       live: true,
     }));
-  }, [entries, sections, courses, myFacultyId, isFaculty, access.departmentId, access.scoped]);
+  }, [entries, sections, courses, myFacultyId, isFaculty, access.departmentId, access.scoped, prefs]);
 
-  // Saved notifications from the database
-  const storedItems = stored.map((n) => ({
-    key: `db-${n.id}`,
-    dbId: n.id,
-    type: n.type,
-    title: n.title,
-    body: n.body,
-    time: timeText(n.created_at),
-    dept: n.department_id,
-    read: readIds.has(n.id),
-    live: false,
-  }));
+  // Saved notifications from the database, filtered by the user's preferences
+  const storedItems = stored
+    .filter((n) => allowed(n.type, prefs))
+    .map((n) => ({
+      key: `db-${n.id}`,
+      dbId: n.id,
+      type: n.type,
+      title: n.title,
+      body: n.body,
+      time: timeText(n.created_at),
+      dept: n.department_id,
+      read: readIds.has(n.id),
+      live: false,
+    }));
 
   const items = [...liveItems, ...storedItems];
   const unreadCount = items.filter((i) => !i.read).length;
   const storedUnread = storedItems.filter((i) => !i.read).length;
+  const hiddenCount = stored.length - storedItems.length + (allowed('clash', prefs) ? 0 : 0);
   const shown = items.filter((i) => {
     if (filter === 'all') return true;
     if (filter === 'unread') return !i.read;
@@ -238,7 +261,9 @@ const NotificationsScreen = ({ route }) => {
       )}
 
       <Text style={s.note}>
-        Clash alerts are live from the timetable. Other alerts are saved by the system when the timetable changes.
+        {hiddenCount > 0
+          ? `${hiddenCount} alert${hiddenCount === 1 ? ' is' : 's are'} hidden by your Settings. Turn them on in Settings to see them.`
+          : 'Clash alerts are live from the timetable. Other alerts are saved when the timetable changes.'}
       </Text>
     </ScrollView>
   );
