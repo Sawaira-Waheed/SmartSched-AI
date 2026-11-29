@@ -5,6 +5,7 @@ import { getAccess, inScope, ROLE } from '../utils/permissions';
 import {
   fetchCourses,
   fetchSections,
+  fetchSessionCourses,
   fetchFaculty,
   fetchDepartments,
   fetchSuggestedSlots,
@@ -36,11 +37,12 @@ const AiSchedulingScreen = ({ route }) => {
   const [loadError, setLoadError] = useState('');
   const [courses, setCourses] = useState([]);
   const [sections, setSections] = useState([]);
+  const [offered, setOffered] = useState([]);
   const [faculty, setFaculty] = useState([]);
   const [departments, setDepartments] = useState([]);
 
-  const [courseId, setCourseId] = useState('');
   const [sectionId, setSectionId] = useState('');
+  const [courseId, setCourseId] = useState('');
   const [facultyId, setFacultyId] = useState('');
   const [required, setRequired] = useState(1);
 
@@ -52,14 +54,16 @@ const AiSchedulingScreen = ({ route }) => {
     setLoading(true);
     setLoadError('');
     try {
-      const [co, se, fa, de] = await Promise.all([
+      const [co, se, of, fa, de] = await Promise.all([
         fetchCourses(),
         fetchSections(),
+        fetchSessionCourses(),
         fetchFaculty(),
         fetchDepartments(),
       ]);
       setCourses(co);
       setSections(se);
+      setOffered(of);
       setFaculty(fa);
       setDepartments(de);
     } catch (e) {
@@ -74,34 +78,44 @@ const AiSchedulingScreen = ({ route }) => {
     else setLoading(false);
   }, []);
 
-  const scopedCourses = courses.filter((co) => inScope(access, co));
-  const scopedSections = sections.filter((sec) => inScope(access, sec));
+  const scopedSessions = sections.filter((sec) => inScope(access, sec));
+  const session = sections.find((sec) => sec.id === sectionId);
   const course = courses.find((co) => co.id === courseId);
-  const section = sections.find((sec) => sec.id === sectionId);
   const teacher = faculty.find((f) => f.id === facultyId);
+
+  // Courses the chosen session offers, limited to the user's department
+  const offeredHere = new Set(offered.filter((o) => o.section_id === sectionId).map((o) => o.course_id));
+  const courseChoices = sectionId
+    ? courses.filter((co) => inScope(access, co) && offeredHere.has(co.id))
+    : [];
+
   const facultyChoices = faculty.filter(
     (f) => inScope(access, f) && (!course || f.departmentId === course.departmentId),
   );
   const deptName = (id) => departments.find((d) => d.id === id)?.name || '';
 
-  // Changing a choice clears the old result
+  // Changing the session clears the course if that session doesn't offer it
+  const pickSession = (id) => {
+    const keep = offered.some((o) => o.section_id === id && o.course_id === courseId);
+    setSectionId(id);
+    if (!keep) setCourseId('');
+    setResult(null);
+  };
+
   const pickCourse = (id) => {
     setCourseId(id);
     setFacultyId('');
     setResult(null);
   };
-  const pickSection = (id) => {
-    setSectionId(id);
-    setResult(null);
-  };
+
   const pickFaculty = (id) => {
     setFacultyId(id);
     setResult(null);
   };
 
   const analyze = async () => {
-    if (!courseId || !sectionId || !facultyId) {
-      Alert.alert('Choose first', 'Pick a course, a section and a faculty member.');
+    if (!sectionId || !courseId || !facultyId) {
+      Alert.alert('Choose first', 'Pick a session, a course and a faculty member.');
       return;
     }
     setAnalyzing(true);
@@ -179,28 +193,34 @@ const AiSchedulingScreen = ({ route }) => {
 
       <ScopeBanner
         title={access.canChooseDept ? '' : deptName(access.departmentId)}
-        text="Slots are checked on the server against every class, so a suggestion can't clash with another department."
+        text="Pick a session first. Only the courses that session takes are listed."
       />
 
-      <Text style={s.sectionLabel}>COURSE</Text>
+      <Text style={s.sectionLabel}>SESSION</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
-        {scopedCourses.map((co) => (
-          <Chip key={co.id} label={co.code} sub={co.name} active={courseId === co.id} onPress={() => pickCourse(co.id)} />
-        ))}
-      </ScrollView>
-
-      <Text style={s.sectionLabel}>SECTION</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
-        {scopedSections.map((sec) => (
+        {scopedSessions.map((sec) => (
           <Chip
             key={sec.id}
             label={sec.name}
-            sub={`${sec.studentCount} students`}
+            sub={sec.sessionYear ? `${sec.sessionYear} · ${sec.studentCount} students` : `${sec.studentCount} students`}
             active={sectionId === sec.id}
-            onPress={() => pickSection(sec.id)}
+            onPress={() => pickSession(sec.id)}
           />
         ))}
       </ScrollView>
+
+      <Text style={s.sectionLabel}>COURSE</Text>
+      {!sectionId ? (
+        <Text style={s.hint}>Choose a session to see its courses.</Text>
+      ) : courseChoices.length === 0 ? (
+        <Text style={s.hint}>This session has no courses yet. Add them in Sessions.</Text>
+      ) : (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
+          {courseChoices.map((co) => (
+            <Chip key={co.id} label={co.code} sub={co.name} active={courseId === co.id} onPress={() => pickCourse(co.id)} />
+          ))}
+        </ScrollView>
+      )}
 
       <Text style={s.sectionLabel}>FACULTY</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
@@ -240,7 +260,7 @@ const AiSchedulingScreen = ({ route }) => {
           </StatsRow>
 
           {result.slots.length === 0 ? (
-            <EmptyCard text="No slot fits right now. Check the teacher's weekly hours, the room type and size, or try another section or teacher." />
+            <EmptyCard text="No slot fits right now. Check the teacher's weekly hours, the room type and size, or try another session or teacher." />
           ) : (
             result.slots.map((slot, i) => (
               <View key={slot.key} style={s.slotCard}>
@@ -265,8 +285,8 @@ const AiSchedulingScreen = ({ route }) => {
                 </View>
 
                 <View style={s.reasons}>
-                  <Text style={s.reason}>✓ No teacher, section or room clash in any department</Text>
-                  <Text style={s.reason}>✓ Room type and size fit this section</Text>
+                  <Text style={s.reason}>✓ No teacher, session or room clash in any department</Text>
+                  <Text style={s.reason}>✓ Room type and size fit this session</Text>
                   <Text style={s.reason}>✓ Teacher stays within weekly hours</Text>
                 </View>
 
@@ -297,9 +317,9 @@ const AiSchedulingScreen = ({ route }) => {
       <View style={s.engineBox}>
         <Text style={s.engineTitle}>How it works</Text>
         <Text style={s.engineText}>
-          The database checks every rule before it suggests a slot: no clashes for the teacher, section or room, the room
+          The database checks every rule before it suggests a slot: no clashes for the teacher, session or room, the room
           type and size, and the teacher's weekly hours. The ranking prefers lighter days for the teacher and spreads the
-          section's classes across the week. Adding a slot saves it as a draft, and the same rules are checked again on
+          session's classes across the week. Adding a slot saves it as a draft, and the same rules are checked again on
           save.
         </Text>
       </View>
@@ -325,6 +345,7 @@ const makeStyles = (c, shadow) =>
     retry: { fontSize: 11, fontWeight: '800', color: c.primary, marginTop: 8 },
 
     sectionLabel: { fontSize: 11, fontWeight: '800', color: c.muted, letterSpacing: 1.2, marginTop: 12, marginBottom: 8 },
+    hint: { fontSize: 11, color: c.amber, marginBottom: 8, lineHeight: 16 },
     filterRow: { paddingBottom: 4 },
 
     runBtn: {

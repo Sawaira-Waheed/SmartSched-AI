@@ -9,6 +9,7 @@ import {
   fetchTimetable,
   fetchCourses,
   fetchSections,
+  fetchSessionCourses,
   fetchRooms,
   fetchFaculty,
   fetchDepartments,
@@ -44,7 +45,7 @@ const emptyForm = (day) => ({ courseId: '', sectionId: '', facultyId: '', roomId
 const describeClash = (clash, entries, maps) => {
   const other = entries.find((e) => e.id === clash.withId);
   const otherCourse = maps.courses[other?.courseId]?.name || 'another class';
-  const otherSection = maps.sections[other?.sectionId]?.name || 'another section';
+  const otherSection = maps.sections[other?.sectionId]?.name || 'another session';
   if (clash.type === 'teacher') return `Teacher is already teaching ${otherCourse} at this time`;
   if (clash.type === 'section') return `${otherSection} already has ${otherCourse} at this time`;
   return `Room is already booked for ${otherCourse} at this time`;
@@ -71,6 +72,7 @@ const TimetableScreen = ({ route }) => {
   const [entries, setEntries] = useState([]);
   const [courses, setCourses] = useState([]);
   const [sections, setSections] = useState([]);
+  const [offered, setOffered] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [faculty, setFaculty] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -97,10 +99,11 @@ const TimetableScreen = ({ route }) => {
     setLoading(true);
     setLoadError('');
     try {
-      const [tt, co, se, ro, fa, de, auth] = await Promise.all([
+      const [tt, co, se, of, ro, fa, de, auth] = await Promise.all([
         fetchTimetable(),
         fetchCourses(),
         fetchSections(),
+        fetchSessionCourses(),
         fetchRooms(),
         fetchFaculty(),
         fetchDepartments(),
@@ -110,6 +113,7 @@ const TimetableScreen = ({ route }) => {
       setEntries(tt);
       setCourses(co);
       setSections(se);
+      setOffered(of);
       setRooms(ro);
       setFaculty(fa);
       setDepartments(de);
@@ -131,6 +135,10 @@ const TimetableScreen = ({ route }) => {
     const i = courses.findIndex((co) => co.id === courseId);
     return COLOR_CYCLE[(i < 0 ? 0 : i) % COLOR_CYCLE.length];
   };
+
+  // Course ids offered by one session
+  const offeredFor = (sectionId) =>
+    new Set(offered.filter((o) => o.section_id === sectionId).map((o) => o.course_id));
 
   // Faculty see only their own classes. HOD and Registrar see the rows the database returns.
   const isMine = (e) =>
@@ -167,9 +175,12 @@ const TimetableScreen = ({ route }) => {
   const waiting = entries.filter((e) => e.status === 'submitted' && workDept && sectionDept(e.sectionId) === workDept);
   const live = entries.filter((e) => e.status === 'published' && workDept && sectionDept(e.sectionId) === workDept);
 
-  // Form choices are limited to the user's department
-  const courseChoices = courses.filter((co) => inScope(access, co));
-  const sectionFormChoices = sections.filter((sec) => inScope(access, sec));
+  // Form choices: sessions in scope, then only the courses that session offers
+  const sessionChoicesForm = sections.filter((sec) => inScope(access, sec));
+  const formOffered = form.sectionId ? offeredFor(form.sectionId) : null;
+  const courseChoices = formOffered
+    ? courses.filter((co) => inScope(access, co) && formOffered.has(co.id))
+    : [];
   const roomChoices = rooms.filter((r) => inScope(access, r));
   const formCourse = maps.courses[form.courseId];
   const facultyChoices = faculty.filter(
@@ -212,8 +223,15 @@ const TimetableScreen = ({ route }) => {
     setEditing(true);
   };
 
+  // Changing the session clears the course if that session doesn't offer it
   const setField = (key, value) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === 'sectionId' && prev.courseId && !offeredFor(value).has(prev.courseId)) {
+        next.courseId = '';
+      }
+      return next;
+    });
     setCheck(null);
   };
 
@@ -234,7 +252,7 @@ const TimetableScreen = ({ route }) => {
   const runCheck = () => {
     const candidate = buildCandidate();
     if (!candidate) {
-      setCheck({ ok: false, issues: ['Please choose a course, section, faculty and room'] });
+      setCheck({ ok: false, issues: ['Please choose a session, course, faculty and room'] });
       return;
     }
 
@@ -243,8 +261,11 @@ const TimetableScreen = ({ route }) => {
     const room = maps.rooms[candidate.roomId];
 
     const issues = [];
+    if (!offeredFor(candidate.sectionId).has(candidate.courseId)) {
+      issues.push('This course is not offered in this session');
+    }
     if (!inScope(access, course) || !inScope(access, section)) {
-      issues.push('You can only schedule courses and sections in your department');
+      issues.push('You can only schedule courses and sessions in your department');
     }
     if (!inScope(access, room)) {
       issues.push('This room belongs to another department');
@@ -324,28 +345,34 @@ const TimetableScreen = ({ route }) => {
         </Pressable>
 
         <Text style={s.title}>New class</Text>
-        <Text style={s.subtitle}>Saved as a draft. Submit it for approval when the schedule is ready.</Text>
+        <Text style={s.subtitle}>Pick the session first. Only its courses are listed.</Text>
 
-        <Text style={s.fieldLabel}>Course</Text>
+        <Text style={s.fieldLabel}>Session</Text>
         <View style={s.chipWrap}>
-          {courseChoices.map((co) => (
-            <Chip key={co.id} s={s} active={form.courseId === co.id} label={co.code} sub={co.name} onPress={() => setField('courseId', co.id)} />
-          ))}
-        </View>
-
-        <Text style={s.fieldLabel}>Section</Text>
-        <View style={s.chipWrap}>
-          {sectionFormChoices.map((sec) => (
+          {sessionChoicesForm.map((sec) => (
             <Chip
               key={sec.id}
               s={s}
               active={form.sectionId === sec.id}
               label={sec.name}
-              sub={`${sec.studentCount} students`}
+              sub={sec.sessionYear ? `${sec.sessionYear} · ${sec.studentCount} students` : `${sec.studentCount} students`}
               onPress={() => setField('sectionId', sec.id)}
             />
           ))}
         </View>
+
+        <Text style={s.fieldLabel}>Course</Text>
+        {!form.sectionId ? (
+          <Text style={s.hint}>Choose a session to see its courses.</Text>
+        ) : courseChoices.length === 0 ? (
+          <Text style={s.hint}>This session has no courses yet. Add them in Sessions.</Text>
+        ) : (
+          <View style={s.chipWrap}>
+            {courseChoices.map((co) => (
+              <Chip key={co.id} s={s} active={form.courseId === co.id} label={co.code} sub={co.name} onPress={() => setField('courseId', co.id)} />
+            ))}
+          </View>
+        )}
 
         <Text style={s.fieldLabel}>Faculty</Text>
         <View style={s.chipWrap}>
@@ -399,7 +426,7 @@ const TimetableScreen = ({ route }) => {
           check.ok ? (
             <View style={s.resultOk}>
               <Text style={s.resultOkTitle}>✓ Slot is free</Text>
-              <Text style={s.resultText}>No teacher, section or room clashes. Room fits the course.</Text>
+              <Text style={s.resultText}>No teacher, session or room clashes. Room fits the course.</Text>
             </View>
           ) : (
             <View style={s.resultBad}>
@@ -544,9 +571,9 @@ const TimetableScreen = ({ route }) => {
             </>
           ) : null}
 
-          <Text style={s.sectionLabel}>SECTION</Text>
+          <Text style={s.sectionLabel}>SESSION</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterRow}>
-            <Chip s={s} active={sectionFilter === 'all'} label="All sections" onPress={() => setSectionFilter('all')} />
+            <Chip s={s} active={sectionFilter === 'all'} label="All sessions" onPress={() => setSectionFilter('all')} />
             {sectionChoices.map((sec) => (
               <Chip key={sec.id} s={s} active={sectionFilter === sec.id} label={sec.name} onPress={() => setSectionFilter(sec.id)} />
             ))}
@@ -601,7 +628,7 @@ const TimetableScreen = ({ route }) => {
                     </Text>
                     <View style={s.badgeRow}>
                       {access.canEdit ? (
-                        <View style={[s.badge, { backgroundColor: c[`${st.bg}`] }]}>
+                        <View style={[s.badge, { backgroundColor: c[st.bg] }]}>
                           <Text style={[s.badgeText, { color: c[st.fg] }]}>{st.label}</Text>
                         </View>
                       ) : null}
@@ -736,7 +763,7 @@ const makeStyles = (c, shadow) =>
     backRow: { marginBottom: 14 },
     backText: { fontSize: 13, fontWeight: '800', color: c.primary },
     fieldLabel: { fontSize: 12, fontWeight: '800', color: c.primary, marginTop: 14, marginBottom: 8 },
-    hint: { fontSize: 11, color: c.amber, marginTop: 2 },
+    hint: { fontSize: 11, color: c.amber, marginTop: 2, marginBottom: 6, lineHeight: 16 },
     infoBox: { backgroundColor: c.skySoft, borderRadius: 16, padding: 14, marginTop: 18 },
     infoText: { fontSize: 12, color: c.text, lineHeight: 18 },
     checkBtn: { borderWidth: 1.5, borderColor: c.primary, borderRadius: 18, paddingVertical: 14, alignItems: 'center', marginTop: 16 },
