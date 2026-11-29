@@ -1,28 +1,92 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, TextInput, Pressable, ScrollView, StyleSheet, Alert } from 'react-native';
+import { View, Text, TextInput, Pressable, ScrollView, StyleSheet, Alert, ActivityIndicator } from 'react-native';
 import { useTheme } from '../theme/theme';
 import { supabase } from '../lib/supabase';
-import { changePassword, signOutOtherDevices } from '../lib/auth';
+import {
+  changePassword,
+  signOutOtherDevices,
+  fetchLoginHistory,
+  fetchActiveDevices,
+  getDeviceId,
+} from '../lib/auth';
+import { fetchNotificationPrefs, saveNotificationPrefs } from '../lib/data';
 
 const ROLE_LABEL = { registrar: 'Registrar', hod: 'Head of Department', faculty: 'Faculty' };
+
+const timeText = (iso) =>
+  new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+// Which notification each setting controls
+const NOTIFY_ROWS = [
+  { key: 'clash', glyph: '!', tone: 'red', title: 'Clash alerts', sub: 'When a teacher, section or room is double-booked' },
+  { key: 'ai', glyph: '✦', tone: 'primary', title: 'AI suggestions', sub: 'When new scheduling options are ready' },
+  { key: 'updates', glyph: '✓', tone: 'mint', title: 'Timetable updates', sub: 'When a class is published or removed' },
+  { key: 'summary', glyph: '≡', tone: 'sky', title: 'Daily summary', sub: 'One digest each morning' },
+];
 
 const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
   const { c, shadow } = useTheme();
   const s = useMemo(() => makeStyles(c, shadow), [c, shadow]);
 
   const [email, setEmail] = useState('');
+  const [deviceId, setDeviceId] = useState('');
+  const [devices, setDevices] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [listsLoading, setListsLoading] = useState(true);
+  const [listError, setListError] = useState('');
+
+  const [prefs, setPrefs] = useState(null);
+  const [prefsError, setPrefsError] = useState('');
+
   const [showPwd, setShowPwd] = useState(false);
   const [pwd, setPwd] = useState({ current: '', next: '', confirm: '' });
   const [pwdErr, setPwdErr] = useState({});
   const [saving, setSaving] = useState(false);
-  const [notify, setNotify] = useState({ clash: true, ai: true, updates: true, summary: false });
+
+  const isDark = themeMode === 'dark';
+
+  const loadLists = async () => {
+    setListsLoading(true);
+    setListError('');
+    try {
+      const [dv, hi] = await Promise.all([fetchActiveDevices(), fetchLoginHistory()]);
+      setDevices(dv);
+      setHistory(hi);
+    } catch (e) {
+      setListError(e.message);
+    } finally {
+      setListsLoading(false);
+    }
+  };
+
+  const loadPrefs = async () => {
+    setPrefsError('');
+    try {
+      setPrefs(await fetchNotificationPrefs());
+    } catch (e) {
+      setPrefsError(e.message);
+    }
+  };
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => setEmail(data?.user?.email || ''));
+    getDeviceId().then(setDeviceId);
+    loadLists();
+    loadPrefs();
   }, []);
 
-  const isDark = themeMode === 'dark';
-  const toggleNotify = (key) => setNotify((prev) => ({ ...prev, [key]: !prev[key] }));
+  // Flip one setting, save it, and roll back if the save fails
+  const togglePref = async (key) => {
+    if (!prefs) return;
+    const next = { ...prefs, [key]: !prefs[key] };
+    setPrefs(next);
+    try {
+      await saveNotificationPrefs(next);
+    } catch (e) {
+      setPrefs(prefs);
+      Alert.alert('Could not save', e.message);
+    }
+  };
 
   const submitPassword = async () => {
     const e = {};
@@ -57,6 +121,7 @@ const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
           onPress: async () => {
             try {
               await signOutOtherDevices();
+              await loadLists();
               Alert.alert('Done', 'Other devices were signed out.');
             } catch (err) {
               Alert.alert('Could not sign out other devices', err.message);
@@ -67,77 +132,64 @@ const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
     );
   };
 
-  const logout = () => navigation.logout();
-
   return (
     <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
       <Text style={s.title}>Settings</Text>
-      <Text style={s.subtitle}>Appearance, alerts and account security</Text>
+      <Text style={s.subtitle}>Account, notifications and security</Text>
 
       {/* ACCOUNT */}
       <Text style={s.section}>ACCOUNT</Text>
       <View style={s.card}>
         <InfoRow s={s} label="Email" value={email || '…'} />
         <InfoRow s={s} label="Role" value={ROLE_LABEL[route?.params?.role] || '—'} />
-        <InfoRow s={s} label="Department" value={route?.params?.departmentId ? route.params.departmentId.toUpperCase() : 'All departments'} last />
+        <InfoRow
+          s={s}
+          label="Department"
+          value={route?.params?.departmentId ? route.params.departmentId.toUpperCase() : 'All departments'}
+          last
+        />
       </View>
 
       {/* APPEARANCE */}
       <Text style={s.section}>APPEARANCE</Text>
       <View style={s.card}>
-        <SettingRow
-          s={s}
-          c={c}
-          glyph={isDark ? '☀' : '☾'}
-          tone="primary"
-          title="Dark mode"
-          sub={isDark ? 'Dark teal theme' : 'Light teal theme'}
-          right={<Toggle on={isDark} onPress={onToggleTheme} c={c} s={s} />}
-          last
-        />
+        <View style={[s.row, { borderBottomWidth: 0 }]}>
+          <View style={[s.iconBox, { backgroundColor: c.primarySoft }]}>
+            <Text style={[s.iconGlyph, { color: c.primary }]}>{isDark ? '☀' : '☾'}</Text>
+          </View>
+          <View style={{ flex: 1, marginRight: 10 }}>
+            <Text style={s.rowTitle}>Dark mode</Text>
+            <Text style={s.rowSub}>{isDark ? 'Dark teal theme' : 'Light teal theme'} · remembered on this phone</Text>
+          </View>
+          <Toggle on={isDark} onPress={onToggleTheme} c={c} s={s} />
+        </View>
       </View>
 
       {/* NOTIFICATIONS */}
       <Text style={s.section}>NOTIFICATIONS</Text>
       <View style={s.card}>
-        <SettingRow
-          s={s}
-          c={c}
-          glyph="!"
-          tone="red"
-          title="Clash alerts"
-          sub="When a teacher, section or room is double-booked"
-          right={<Toggle on={notify.clash} onPress={() => toggleNotify('clash')} c={c} s={s} />}
-        />
-        <SettingRow
-          s={s}
-          c={c}
-          glyph="✦"
-          tone="primary"
-          title="AI suggestions"
-          sub="When better slots are found"
-          right={<Toggle on={notify.ai} onPress={() => toggleNotify('ai')} c={c} s={s} />}
-        />
-        <SettingRow
-          s={s}
-          c={c}
-          glyph="✓"
-          tone="mint"
-          title="Timetable updates"
-          sub="When your timetable changes"
-          right={<Toggle on={notify.updates} onPress={() => toggleNotify('updates')} c={c} s={s} />}
-        />
-        <SettingRow
-          s={s}
-          c={c}
-          glyph="≡"
-          tone="sky"
-          title="Daily summary"
-          sub="One digest each morning"
-          right={<Toggle on={notify.summary} onPress={() => toggleNotify('summary')} c={c} s={s} />}
-          last
-        />
-        <Text style={s.hint}>These preferences are not saved yet. Saving them comes with the next update.</Text>
+        {prefsError ? (
+          <Pressable onPress={loadPrefs} style={{ paddingVertical: 14 }}>
+            <Text style={s.errorText}>{prefsError}</Text>
+            <Text style={s.retry}>Tap to try again</Text>
+          </Pressable>
+        ) : !prefs ? (
+          <ActivityIndicator color={c.primary} style={{ paddingVertical: 16 }} />
+        ) : (
+          NOTIFY_ROWS.map((row, i) => (
+            <View key={row.key} style={[s.row, i === NOTIFY_ROWS.length - 1 && { borderBottomWidth: 0 }]}>
+              <View style={[s.iconBox, { backgroundColor: c[`${row.tone}Soft`] }]}>
+                <Text style={[s.iconGlyph, { color: c[row.tone] }]}>{row.glyph}</Text>
+              </View>
+              <View style={{ flex: 1, marginRight: 10 }}>
+                <Text style={s.rowTitle}>{row.title}</Text>
+                <Text style={s.rowSub}>{row.sub}</Text>
+              </View>
+              <Toggle on={prefs[row.key]} onPress={() => togglePref(row.key)} c={c} s={s} />
+            </View>
+          ))
+        )}
+        <Text style={s.hint}>Saved to your account, so the same choices apply on every device.</Text>
       </View>
 
       {/* SECURITY */}
@@ -169,7 +221,7 @@ const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
           </View>
         ) : null}
 
-        <Pressable style={s.linkRow} onPress={signOutOthers}>
+        <Pressable style={[s.linkRow, { borderBottomWidth: 0 }]} onPress={signOutOthers}>
           <View style={[s.iconBox, { backgroundColor: c.amberSoft }]}>
             <Text style={[s.iconGlyph, { color: c.amber }]}>▣</Text>
           </View>
@@ -181,6 +233,61 @@ const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
         </Pressable>
       </View>
 
+      {/* ACTIVE DEVICES */}
+      <Text style={s.section}>ACTIVE DEVICES</Text>
+      <View style={s.card}>
+        {listsLoading && devices.length === 0 ? (
+          <ActivityIndicator color={c.primary} style={{ paddingVertical: 16 }} />
+        ) : devices.length === 0 ? (
+          <Text style={s.empty}>No devices yet.</Text>
+        ) : (
+          devices.map((d, i) => {
+            const isThis = d.device_id === deviceId;
+            return (
+              <View key={d.device_id} style={[s.row, i === devices.length - 1 && { borderBottomWidth: 0 }]}>
+                <View style={[s.iconBox, { backgroundColor: isThis ? c.mintSoft : c.surfaceAlt }]}>
+                  <Text style={[s.iconGlyph, { color: isThis ? c.mint : c.muted }]}>▣</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.rowTitle} numberOfLines={1}>{d.device_label || 'Unknown device'}</Text>
+                  <Text style={s.rowSub}>Last active {timeText(d.last_seen)}</Text>
+                </View>
+                <View style={[s.pill, { backgroundColor: isThis ? c.mintSoft : c.surfaceAlt }]}>
+                  <Text style={[s.pillText, { color: isThis ? c.mint : c.muted }]}>{isThis ? 'THIS DEVICE' : 'OTHER'}</Text>
+                </View>
+              </View>
+            );
+          })
+        )}
+      </View>
+
+      {/* LOGIN HISTORY */}
+      <Text style={s.section}>LOGIN HISTORY</Text>
+      <View style={s.card}>
+        {listError ? (
+          <Pressable onPress={loadLists} style={{ paddingVertical: 14 }}>
+            <Text style={s.errorText}>{listError}</Text>
+            <Text style={s.retry}>Tap to try again</Text>
+          </Pressable>
+        ) : listsLoading && history.length === 0 ? (
+          <ActivityIndicator color={c.primary} style={{ paddingVertical: 16 }} />
+        ) : history.length === 0 ? (
+          <Text style={s.empty}>No sign-ins recorded yet.</Text>
+        ) : (
+          history.map((h, i) => (
+            <View key={`${h.created_at}-${i}`} style={[s.row, i === history.length - 1 && { borderBottomWidth: 0 }]}>
+              <View style={[s.dot, { backgroundColor: h.success ? c.mint : c.red }]} />
+              <View style={{ flex: 1 }}>
+                <Text style={s.rowTitle}>{h.success ? 'Signed in' : 'Failed sign-in'}</Text>
+                <Text style={s.rowSub} numberOfLines={1}>
+                  {h.device_label || 'Unknown device'} · {timeText(h.created_at)}
+                </Text>
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
       <Text style={s.section}>AUTO SIGN-OUT</Text>
       <View style={s.card}>
         <Text style={s.infoText}>
@@ -188,7 +295,7 @@ const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
         </Text>
       </View>
 
-      <Pressable style={({ pressed }) => [s.logoutBtn, pressed && s.pressed]} onPress={logout}>
+      <Pressable style={({ pressed }) => [s.logoutBtn, pressed && s.pressed]} onPress={() => navigation.logout()}>
         <Text style={s.logoutText}>Log out of this device</Text>
       </Pressable>
     </ScrollView>
@@ -198,22 +305,7 @@ const SettingsScreen = ({ navigation, route, themeMode, onToggleTheme }) => {
 const InfoRow = ({ s, label, value, last }) => (
   <View style={[s.infoRowLine, last && { borderBottomWidth: 0 }]}>
     <Text style={s.infoLabel}>{label}</Text>
-    <Text style={s.infoValue} numberOfLines={1}>
-      {value}
-    </Text>
-  </View>
-);
-
-const SettingRow = ({ s, c, glyph, tone, title, sub, right, last }) => (
-  <View style={[s.row, last && { borderBottomWidth: 0 }]}>
-    <View style={[s.iconBox, { backgroundColor: c[`${tone}Soft`] }]}>
-      <Text style={[s.iconGlyph, { color: c[tone] }]}>{glyph}</Text>
-    </View>
-    <View style={{ flex: 1, marginRight: 10 }}>
-      <Text style={s.rowTitle}>{title}</Text>
-      <Text style={s.rowSub}>{sub}</Text>
-    </View>
-    {right}
+    <Text style={s.infoValue} numberOfLines={1}>{value}</Text>
   </View>
 );
 
@@ -249,12 +341,14 @@ const makeStyles = (c, shadow) =>
     section: { fontSize: 11, fontWeight: '800', color: c.muted, letterSpacing: 1.2, marginTop: 22, marginBottom: 10 },
 
     card: { backgroundColor: c.surface, borderRadius: 22, paddingHorizontal: 16, ...shadow },
+    empty: { fontSize: 12, color: c.muted, paddingVertical: 16, textAlign: 'center' },
+    hint: { fontSize: 10, color: c.muted, paddingVertical: 12 },
+    infoText: { fontSize: 12, color: c.text, lineHeight: 18, paddingVertical: 14 },
+
     row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: c.border },
     infoRowLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: c.border },
     infoLabel: { fontSize: 12, color: c.muted, fontWeight: '700' },
     infoValue: { fontSize: 13, color: c.text, fontWeight: '700', maxWidth: '62%', textAlign: 'right' },
-    infoText: { fontSize: 12, color: c.text, lineHeight: 18, paddingVertical: 14 },
-    hint: { fontSize: 10, color: c.muted, paddingVertical: 12 },
 
     iconBox: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', marginRight: 12 },
     iconGlyph: { fontSize: 16, fontWeight: '800' },
@@ -272,8 +366,13 @@ const makeStyles = (c, shadow) =>
     input: { backgroundColor: c.surfaceAlt, borderRadius: 16, paddingHorizontal: 14, height: 48, color: c.text, fontSize: 14, borderWidth: 1.5, borderColor: 'transparent' },
     inputError: { borderColor: c.red },
     errorText: { fontSize: 11, color: c.red, marginTop: 6, fontWeight: '600' },
+    retry: { fontSize: 11, fontWeight: '800', color: c.primary, marginTop: 6 },
     saveBtn: { backgroundColor: c.primary, borderRadius: 16, paddingVertical: 14, alignItems: 'center', marginTop: 4 },
     saveBtnText: { color: c.white, fontSize: 14, fontWeight: '800' },
+
+    pill: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 4, marginLeft: 8 },
+    pillText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.8 },
+    dot: { width: 10, height: 10, borderRadius: 5, marginRight: 14 },
 
     logoutBtn: { backgroundColor: c.redSoft, borderRadius: 18, paddingVertical: 15, alignItems: 'center', marginTop: 24 },
     logoutText: { fontSize: 14, fontWeight: '800', color: c.red },

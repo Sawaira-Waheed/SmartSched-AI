@@ -32,6 +32,7 @@ import InactivityGuard from './components/InactivityGuard';
 import { MENU } from './navigation/menu';
 import { ThemeProvider, useTheme } from './theme/theme';
 import { supabase } from './lib/supabase';
+import { loadThemeMode, saveThemeMode } from './lib/prefs';
 
 // Automatic sign-out after this many minutes with no activity.
 // For testing, set to 30 * 1000 (30 seconds), then change it back.
@@ -130,6 +131,11 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mode, setMode] = useState('light');
+
+  // Restore the saved theme when the app starts
+  useEffect(() => {
+    loadThemeMode().then(setMode);
+  }, []);
   const signedInRef = useRef(false);
 
   const navigation = useMemo(() => {
@@ -181,8 +187,12 @@ export default function App() {
   };
 
   const activeSession = session || { role: 'hod', name: 'User', departmentId: 'cs' };
-  const toggleTheme = () => setMode((m) => (m === 'light' ? 'dark' : 'light'));
-
+  const toggleTheme = () =>
+    setMode((m) => {
+      const next = m === 'light' ? 'dark' : 'light';
+      saveThemeMode(next);
+      return next;
+    });
   return (
     <SafeAreaProvider>
       <ThemeProvider mode={mode}>

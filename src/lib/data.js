@@ -265,3 +265,48 @@ export const fetchSuggestedSlots = async ({ courseId, sectionId, facultyId }) =>
     score: r.out_score,
   }));
 };
+
+// NOTIFICATION PREFERENCES (one row per user)
+const PREF_DEFAULTS = {
+  clash: true,
+  ai: true,
+  updates: true,
+  summary: false,
+};
+
+const fromPrefRow = (r) => ({
+  clash: r.clash_alerts,
+  ai: r.ai_suggestions,
+  updates: r.timetable_updates,
+  summary: r.daily_summary,
+});
+
+export const fetchNotificationPrefs = async () => {
+  const auth = await supabase.auth.getUser();
+  const user = auth.data.user;
+  if (!user) return PREF_DEFAULTS;
+
+  const { data, error } = await supabase
+    .from('notification_preferences')
+    .select('*')
+    .eq('user_id', user.id)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? fromPrefRow(data) : PREF_DEFAULTS;
+};
+
+export const saveNotificationPrefs = async (prefs) => {
+  const auth = await supabase.auth.getUser();
+  const user = auth.data.user;
+  if (!user) throw new Error('Please sign in again');
+
+  const { error } = await supabase.from('notification_preferences').upsert({
+    user_id: user.id,
+    clash_alerts: prefs.clash,
+    ai_suggestions: prefs.ai,
+    timetable_updates: prefs.updates,
+    daily_summary: prefs.summary,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) throw new Error(error.message);
+};
