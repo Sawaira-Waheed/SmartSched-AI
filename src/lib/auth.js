@@ -43,21 +43,7 @@ export const registrarSignUp = async ({ name, email, password }) => {
 };
 
 // Registrar: add a HOD or Faculty account (runs on the server)
-export const createAccount = async (payload) => {
-  const { data, error } = await supabase.functions.invoke('create-account', { body: payload });
-  if (error) {
-    let message = error.message;
-    try {
-      const body = await error.context.json();
-      message = body.error || message;
-    } catch (e) {
-      // keep the default message
-    }
-    throw new Error(message);
-  }
-  if (data?.error) throw new Error(data.error);
-  return data;
-};
+export const createAccount = (payload) => callFunction('create-account', payload);
 
 // Registrar: every account and its role
 export const fetchPeople = async () => {
@@ -167,19 +153,32 @@ export const setNewPassword = async (password) => {
 
 // Calls an Edge Function and returns its error message on failure
 const callFunction = async (name, body) => {
-  const { data, error } = await supabase.functions.invoke(name, { body });
-  if (error) {
-    let message = error.message;
-    try {
-      const json = await error.context.json();
-      message = json.error || message;
-    } catch (e) {
-      // keep the default message
-    }
-    throw new Error(message);
+  const { data: sess } = await supabase.auth.getSession();
+  const token = sess?.session?.access_token;
+
+  const res = await fetch(`${supabase.supabaseUrl}/functions/v1/${name}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: supabase.supabaseKey,
+      Authorization: `Bearer ${token || supabase.supabaseKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const text = await res.text();
+  let json = {};
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    // response is not JSON
   }
-  if (data?.error) throw new Error(data.error);
-  return data;
+
+  if (!res.ok) {
+    throw new Error(`[${res.status}] ${json.error || json.message || text || 'No response body'}`);
+  }
+  if (json.error) throw new Error(json.error);
+  return json;
 };
 
 export const manageAccount = (payload) => callFunction('manage-account', payload);
@@ -204,4 +203,15 @@ export const fetchMyProfile = async () => {
 export const updateMyProfile = async (name, phone) => {
   const { error } = await supabase.rpc('update_my_profile', { p_name: name, p_phone: phone });
   if (error) throw new Error(error.message);
+};
+
+// Registrar: every sign-in and failed attempt, newest first
+export const fetchSignInHistory = async () => {
+  const { data, error } = await supabase
+    .from('login_history')
+    .select('id, created_at, user_id, email, device_label, success')
+    .order('created_at', { ascending: false })
+    .limit(300);
+  if (error) throw new Error(error.message);
+  return data || [];
 };

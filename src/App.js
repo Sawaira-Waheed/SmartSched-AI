@@ -33,6 +33,7 @@ import { MENU } from './navigation/menu';
 import { ThemeProvider, useTheme } from './theme/theme';
 import { supabase } from './lib/supabase';
 import { loadThemeMode, saveThemeMode } from './lib/prefs';
+import SignInHistoryScreen from './screens/SignInHistoryScreen';
 
 // Automatic sign-out after this many minutes with no activity.
 // For testing, set to 30 * 1000 (30 seconds), then change it back.
@@ -64,6 +65,7 @@ const APP_SCREENS = {
   conflicts: ConflictsScreen,
   notifications: NotificationsScreen,
   people: PeopleScreen,
+  signins: SignInHistoryScreen,
   reports: ReportsScreen,
   audit: AuditLogsScreen,
   profile: ProfileScreen,

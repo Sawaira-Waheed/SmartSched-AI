@@ -25,6 +25,7 @@ export const MENU = [
   { key: 'conflicts', label: 'Conflicts', glyph: '!', roles: ADMIN },
   { key: 'notifications', label: 'Notifications', glyph: '◔', roles: EVERYONE },
   { key: 'people', label: 'Accounts', glyph: '✓', roles: [REGISTRAR] },
+  { key: 'signins', label: 'Sign-in history', glyph: '◷', roles: [REGISTRAR] },
   { key: 'reports', label: 'Reports', glyph: '▲', roles: [REGISTRAR, HOD] },
   { key: 'audit', label: 'Audit Logs', glyph: '≡', roles: ADMIN },
   { key: 'profile', label: 'Profile', glyph: '○', roles: EVERYONE },
